@@ -111,3 +111,29 @@ enum DefaultVehicleChoice {
     static let missingText = "Kein Standardfahrzeug festgelegt – in odovio unter Einstellungen › Fahrtenbuch "
         + "› Standardfahrzeug wählen."
 }
+
+/// Fahrzeuge für die Automatik bei gesperrtem Fahrzeugbuch.
+///
+/// Die Mandantendatei hat den Dateischutz «completeUnlessOpen»: Weckt iOS die beendete App bei gesperrtem
+/// iPhone (Standortänderung während der Fahrt), ist sie nicht lesbar – das Fahrzeugbuch hat dann keine
+/// Fahrzeuge, und die Automatik fand früher kein Fahrzeug (kein Start, nur `lastError`). Deshalb merkt sich die
+/// App Kennung und Name der Fahrzeuge sowie das Standardfahrzeug in den UserDefaults (nach der ersten
+/// Entsperrung lesbar); die Fahrt selbst landet wie bisher als ausstehend im Fahrzeugbuch.
+struct AutomationVehicleCache: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        var id: String
+        var name: String
+    }
+
+    var tenant: String
+    var vehicles: [Entry]
+    /// Ausdrücklich gewähltes Standardfahrzeug zum Zeitpunkt des Speicherns
+    var defaultId: String?
+
+    /// Gleiche Regel wie `DefaultVehicleChoice.automation`, auf den gespeicherten Fahrzeugen.
+    func choose(preferredId: String?) -> Entry? {
+        guard let id = DefaultVehicleChoice.automation(preferredId: preferredId, storedId: defaultId,
+                                                       activeIds: vehicles.map(\.id)) else { return nil }
+        return vehicles.first { $0.id == id }
+    }
+}

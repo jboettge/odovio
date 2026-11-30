@@ -38,6 +38,7 @@ struct DefaultVehiclePicker: View {
         .onChange(of: selection) { _, value in
             guard loaded else { return }
             store.defaultVehicleId = value
+            TripCoordinator.shared.refreshAutomationVehicles()   // auch bei gesperrtem iPhone verfügbar
         }
         if selection == nil && vehicles.count > 1 {
             Label("Für Automatik, Siri und CarPlay ein Standardfahrzeug wählen – sonst startet keine Fahrt "
@@ -49,9 +50,10 @@ struct DefaultVehiclePicker: View {
 }
 
 /// «Auto erkennen über»: CarPlay und/oder Bluetooth-Gerät(e), unabhängig wählbar. Mit Auto-Erkennung startet die Automatik nur,
-/// wenn CoreMotion «im Auto» meldet UND CarPlay bzw. ein gelerntes Gerät verbunden ist (weniger Fehlalarme in
-/// Zug/Tram/Bus) – die Verbindung bestimmt auch das Fahrzeug. Verbinden allein startet nichts; beim Trennen
-/// endet die automatische Fahrt nach 2 min.
+/// wenn CoreMotion «im Auto» meldet UND CarPlay, ein gelerntes Gerät oder der Kurzbefehl «Auto verbunden» eine
+/// Verbindung meldet (weniger Fehlalarme in Zug/Tram/Bus) – die Verbindung bestimmt auch das Fahrzeug. Verbinden
+/// allein startet nichts; beim Trennen endet die automatische Fahrt nach 2 min. Dazu Einrichtung der
+/// Kurzbefehle-Automation und das Erkennungsprotokoll.
 struct CarDetectionSettingsView: View {
     let store: TenantStore
     @Environment(TripCoordinator.self) private var coordinator
@@ -82,11 +84,28 @@ struct CarDetectionSettingsView: View {
             }
 
             Section {
-                Text("iOS weckt Apps nicht, wenn sich ein Bluetooth-Gerät oder CarPlay verbindet. Zuverlässig "
-                     + "ergänzend: App «Kurzbefehle» › Automation › «CarPlay» bzw. «Bluetooth» (dein Auto) › "
-                     + "«Verbindet» → Aktion «Fahrt starten» (odovio), und «Trennt» → «Fahrt beenden».")
+                Text("iOS weckt Apps nicht, wenn sich das Auto verbindet, und meldet die Verbindung im Hintergrund "
+                     + "nicht immer. Verlässlich ist ein Kurzbefehl als Verbindungssignal:")
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. App «Kurzbefehle» › Automation › «+» › «Bluetooth» › dein Auto wählen › «Verbindet» › "
+                         + "«Sofort ausführen» › Weiter.")
+                    Text("2. Aktion «Auto verbunden» (odovio) wählen; optional das Fahrzeug festlegen.")
+                    Text("3. Zweite Automation: «Bluetooth» › dein Auto › «Trennt» › «Sofort ausführen» › Aktion "
+                         + "«Auto getrennt».")
+                    Text("Mit CarPlay gleich, aber «CarPlay» statt «Bluetooth».")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                LabeledContent("Kurzbefehl", value: shortcutStatus)
+                if car.shortcutConnection != nil {
+                    Button("Verbindung per Kurzbefehl zurücksetzen", role: .destructive) {
+                        car.clearShortcutConnection()
+                        DetectionLog.shared.add("Kurzbefehl-Verbindung in den Einstellungen zurückgesetzt")
+                    }
+                }
                 if !coordinator.autoDetectEnabled {
                     Label("Die automatische Erkennung ist ausgeschaltet – die Auto-Erkennung wirkt erst, wenn "
                           + "«Fahrten automatisch erkennen» an ist.", systemImage: "info.circle")
@@ -95,6 +114,21 @@ struct CarDetectionSettingsView: View {
                 }
             } header: {
                 Text("Kurzbefehle-Automation")
+            } footer: {
+                Text("«Auto verbunden» startet selbst keine Fahrt: Die Fahrt beginnt, sobald iOS die Fahrt erkennt "
+                     + "(innert 5 min). «Auto getrennt» beendet eine automatisch gestartete Fahrt nach 2 min, wenn "
+                     + "das Auto steht. Die Verbindung gilt höchstens 12 h bzw. 2 h ohne erkannte Autofahrt.")
+            }
+
+            Section {
+                NavigationLink {
+                    DetectionLogView()
+                } label: {
+                    Label("Erkennungsprotokoll", systemImage: "list.bullet.rectangle")
+                }
+            } footer: {
+                Text("Zeigt, wann iOS die App geweckt hat, was «Bewegung & Fitness» und die Audio-Route meldeten und "
+                     + "warum eine Fahrt (nicht) gestartet wurde – zum Teilen bei Problemen.")
             }
         }
         .navigationTitle("Auto erkennen")
@@ -121,6 +155,12 @@ struct CarDetectionSettingsView: View {
     }
 
     private var vehicleChoices: [Vehicle] { store.vehicleList }
+
+    private var shortcutStatus: String {
+        guard let link = car.shortcutConnection else { return "nicht verbunden" }
+        let time = link.connectedAt.formatted(date: .abbreviated, time: .shortened)
+        return "verbunden seit \(time)" + (link.vehicleName.map { " (\($0))" } ?? "")
+    }
 
     @ViewBuilder
     private var carPlaySection: some View {
@@ -181,13 +221,87 @@ struct CarDetectionSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } footer: {
-            Text("Im Auto mit dem Autoradio bzw. Freisprecher verbunden sein (Musik oder Anruf nicht nötig). "
-                 + "Gelesen werden nur Name und Kennung des Audiogeräts – keine Bluetooth-Berechtigung nötig.")
+            Text("Im Auto mit dem Autoradio verbunden sein (am sichersten mit laufender Musik über Bluetooth). Ein "
+                 + "Auto, das nur zum Telefonieren verbunden ist, erscheint hier oft nicht – dann die "
+                 + "Kurzbefehle-Automation unten nutzen. Gelesen werden nur Name und Kennung des Audiogeräts – keine "
+                 + "Bluetooth-Berechtigung nötig.")
         }
     }
 
     private func reloadRoute() {
         routeNames = car.learnableNow().map { $0.name.isEmpty ? "Audiogerät" : $0.name }
         car.refresh(emit: false)
+    }
+}
+
+/// Erkennungsprotokoll der Automatik ansehen, teilen (Text) und löschen.
+struct DetectionLogView: View {
+    @Environment(TripCoordinator.self) private var coordinator
+    @State private var log = DetectionLog.shared
+    @State private var confirmDelete = false
+
+    var body: some View {
+        List {
+            Section {
+                if log.entries.isEmpty {
+                    Text("Noch keine Einträge.").foregroundStyle(.secondary)
+                }
+                ForEach(Array(log.entries.reversed())) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.at.formatted(date: .abbreviated, time: .standard))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(entry.text)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } header: {
+                Text("Neueste zuerst (höchstens \(DetectionLogBuffer.defaultCapacity))")
+            } footer: {
+                Text("Datenschutz: Das Protokoll bleibt auf diesem iPhone, bis du es teilst. Es enthält Zeitpunkte, "
+                     + "die von iOS gemeldete Bewegungsart, Typ und Name der Audio-Ausgänge (z. B. dein Autoradio), "
+                     + "Fahrzeugnamen und die Entscheide der Automatik – keine Koordinaten, Orte oder Adressen.")
+            }
+            if !log.entries.isEmpty {
+                Section {
+                    Button("Protokoll löschen", role: .destructive) { confirmDelete = true }
+                }
+            }
+        }
+        .navigationTitle("Erkennungsprotokoll")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                ShareLink(item: exportText) {
+                    Label("Teilen", systemImage: "square.and.arrow.up")
+                }
+                .disabled(log.entries.isEmpty)
+            }
+        }
+        .confirmationDialog("Erkennungsprotokoll löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) { log.clear() }
+        }
+        .onAppear { log.loadIfNeeded() }
+    }
+
+    private var exportText: String {
+        let car = CarConnectionMonitor.shared
+        let info = Bundle.main.infoDictionary
+        let version = (info?["CFBundleShortVersionString"] as? String ?? "?") + " ("
+            + (info?["CFBundleVersion"] as? String ?? "?") + ")"
+        let automatik = coordinator.autoDetectEnabled ? "an" : "aus"
+        let always = coordinator.hasAlwaysLocationAccess ? "ja" : "nein"
+        let motion = MotionPermission.isAuthorized ? "erlaubt" : "nicht erlaubt"
+        let devices = car.devices.isEmpty ? "keine" : car.devices.map { "«\($0.name)»" }.joined(separator: ", ")
+        var lines: [String] = ["odovio – Erkennungsprotokoll"]
+        lines.append("App \(version), iOS \(UIDevice.current.systemVersion)")
+        lines.append("Automatik: \(automatik); Auto erkennen über: \(car.mode.label)")
+        lines.append("Standort «Immer»: \(always); Bewegung & Fitness: \(motion)")
+        lines.append("Gelernte Geräte: \(devices)")
+        if let link = car.shortcutConnection {
+            lines.append("Kurzbefehl «Auto verbunden» seit " + link.connectedAt.formatted(date: .abbreviated, time: .shortened))
+        }
+        return log.exportText(header: lines.joined(separator: "\n"))
     }
 }

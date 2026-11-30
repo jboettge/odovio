@@ -38,6 +38,81 @@ struct MotionSample {
 
     var isCar: Bool { automotive && confidence >= CMMotionActivityConfidence.medium.rawValue }
     var isOnFoot: Bool { onFoot && confidence >= CMMotionActivityConfidence.medium.rawValue }
+
+    /// Kurzform fürs Erkennungsprotokoll, z. B. «Auto+Stand (hoch)».
+    var label: String {
+        var parts: [String] = []
+        if automotive { parts.append("Auto") }
+        if onFoot { parts.append("zu Fuss") }
+        if stationary { parts.append("Stand") }
+        if parts.isEmpty { parts.append("unbekannt") }
+        let level = ["tief", "mittel", "hoch"][max(0, min(2, confidence))]
+        return parts.joined(separator: "+") + " (\(level))"
+    }
+}
+
+/// Auswertung der CoreMotion-Historie beim Wecken bzw. Prüfen (reine Logik).
+struct WakeAssessment: Equatable {
+    /// iOS meldet (kürzlich) «im Auto» → Fahrt starten (bzw. Verbindung zum Auto prüfen)
+    var inCar: Bool
+    /// Ende der letzten «im Auto»-Phase (mind. mittlere Sicherheit); `nil` = keine in der Historie
+    var lastCarAt: Date?
+    /// Letzte Aktivität ist «zu Fuss» (gehen, laufen, Velo)
+    var onFoot: Bool
+    /// Begründung fürs Protokoll
+    var reason: String
+}
+
+enum MotionWake {
+    /// «im Auto» muss in diesem Fenster vor jetzt liegen
+    static let window: TimeInterval = 300
+    /// Abfrage ab so lange vor jetzt: CoreMotion meldet nur Wechsel – eine Fahrt, die vor 20 min begann und
+    /// andauert (z. B. Weck-Ereignis erst spät), liegt sonst nicht im Ergebnis
+    static let lookBack: TimeInterval = 3600
+    /// Nur «stillstehend» (ohne «automotive») seit so lange → parkiert, keine neue Fahrt
+    static let parkedAfter: TimeInterval = 180
+
+    /// Start, wenn in den letzten `window` Sekunden eine «im Auto»-Phase (≥ mittel) lag und die letzte Aktivität
+    /// weder «zu Fuss» noch seit `parkedAfter` reines «stillstehend» ist. Eine einzelne unsichere letzte Meldung
+    /// (Rotlicht, «unbekannt», tiefe Sicherheit) verhindert den Start nicht mehr.
+    static func assess(_ samples: [MotionSample], now: Date) -> WakeAssessment {
+        let sorted = samples.sorted { $0.date < $1.date }
+        guard let last = sorted.last else {
+            return WakeAssessment(inCar: false, lastCarAt: nil, onFoot: false, reason: "keine Bewegungsdaten")
+        }
+        var lastCarAt: Date?
+        for (i, sample) in sorted.enumerated() where sample.isCar {
+            // CoreMotion meldet Wechsel: die Phase dauert bis zur nächsten Meldung (die letzte bis jetzt)
+            let end = i + 1 < sorted.count ? sorted[i + 1].date : now
+            lastCarAt = min(max(end, sample.date), now)
+        }
+        if last.isOnFoot {
+            return WakeAssessment(inCar: false, lastCarAt: lastCarAt, onFoot: true, reason: "zuletzt zu Fuss")
+        }
+        guard let carAt = lastCarAt else {
+            return WakeAssessment(inCar: false, lastCarAt: nil, onFoot: false, reason: "kein «im Auto» in der Historie")
+        }
+        let ago = now.timeIntervalSince(carAt)
+        guard ago <= window else {
+            return WakeAssessment(inCar: false, lastCarAt: carAt, onFoot: false,
+                                  reason: "«im Auto» zuletzt vor \(Int(ago / 60)) min")
+        }
+        if !last.automotive, last.stationary, last.confidence >= CMMotionActivityConfidence.medium.rawValue,
+           now.timeIntervalSince(last.date) >= parkedAfter {
+            return WakeAssessment(inCar: false, lastCarAt: carAt, onFoot: false,
+                                  reason: "steht seit \(Int(now.timeIntervalSince(last.date) / 60)) min (parkiert)")
+        }
+        return WakeAssessment(inCar: true, lastCarAt: carAt, onFoot: false,
+                              reason: last.isCar ? "im Auto" : "kürzlich im Auto (zuletzt \(last.label))")
+    }
+
+    /// Letzte Aktivitäten fürs Protokoll, z. B. «3 Meldungen, zuletzt: 14:01:10 zu Fuss (hoch), …».
+    static func summary(_ samples: [MotionSample], limit: Int = 4) -> String {
+        guard !samples.isEmpty else { return "keine Bewegungsdaten" }
+        let sorted = samples.sorted { $0.date < $1.date }
+        let shown = sorted.suffix(limit).map { "\($0.date.formatted(date: .omitted, time: .standard)) \($0.label)" }
+        return "\(sorted.count) Meldungen, zuletzt: " + shown.joined(separator: ", ")
+    }
 }
 
 /// Automatische Fahrterkennung (nur wenn eingeschaltet).
@@ -53,8 +128,8 @@ struct MotionSample {
 ///   (`onIdleDetected` → Mitteilung „Fahrt beenden?“), kein automatisches Beenden.
 /// - Weck-Trigger, wenn die App suspendiert oder beendet ist: wesentliche Standortänderungen,
 ///   `CLVisit`-Abfahrt und `CLMonitor`-Regionen (max. 20) um bekannte Orte. Danach wird die
-///   Motion-Historie der letzten Minuten abgefragt; ist man im Auto, startet die Aufzeichnung sofort
-///   (zu kurze Auto-Fahrten verwirft der Coordinator).
+///   Motion-Historie abgefragt (`MotionWake`: «im Auto» in den letzten 5 min, zuletzt nicht zu Fuss); ist man
+///   im Auto, startet die Aufzeichnung sofort (zu kurze Auto-Fahrten verwirft der Coordinator).
 /// - Force-Quit durch den Nutzer verhindert das Wecken (iOS-Verhalten) → Lückenerkennung/Kurzbefehl.
 @MainActor
 final class TripDetector: NSObject, CLLocationManagerDelegate {
@@ -114,6 +189,21 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
     var latestMotion: MotionSample? { lastActivity }
     /// Zuletzt «im Auto» (CoreMotion, mind. mittlere Sicherheit) – Startbedingung der Auto-Erkennung
     var lastCarMotionAt: Date? { lastAutomotiveAt }
+
+    /// «im Auto» aus der Historie übernehmen (z. B. nach Kurzbefehl «Auto verbunden»), nie zurückdatieren.
+    func noteCarMotion(at date: Date?) {
+        guard let date else { return }
+        if lastAutomotiveAt.map({ $0 < date }) ?? true { lastAutomotiveAt = date }
+    }
+
+    /// CoreMotion-Historie jetzt auswerten (`nil` ohne Berechtigung bzw. bei Fehler).
+    func assessNow() async -> (assessment: WakeAssessment, summary: String)? {
+        let now = Date()
+        // motionHistory fragt zusätzlich 15 min früher ab
+        guard let samples = await motionHistory(from: now.addingTimeInterval(-(MotionWake.lookBack - 900)), to: now)
+        else { return nil }
+        return (MotionWake.assess(samples, now: Date()), MotionWake.summary(samples))
+    }
 
     override init() {
         super.init()
@@ -268,6 +358,8 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
             if TripStopRule.shouldStop(now: now, lastAutomotiveAt: lastAutomotiveAt, lastMovingAt: lastMovingAt,
                                        watchStartedAt: watchStartedAt, stillInCar: stillInCar,
                                        stationarySince: stationarySince) {
+                DetectionLog.shared.add("Stopp-Erkennung: kein «im Auto» und keine Bewegung mehr"
+                                        + (stationarySince != nil ? " (iOS meldet Stillstand)" : ""))
                 watchingStop = false
                 stopsAutomatically = false
                 onStopDetected?()
@@ -283,6 +375,7 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
         }
         if now.timeIntervalSince(since) >= Self.startAfter {
             automotiveSince = nil
+            DetectionLog.shared.add("Bewegung: seit \(Int(Self.startAfter)) s «im Auto» (App aktiv)")
             onStartDetected?()
             return false
         }
@@ -303,33 +396,52 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Geweckt (SLC, Visit, Region): Motion-Historie der letzten 5 min prüfen.
-    private func wake() {
-        guard isEnabled, !watchingStop, Date() >= cooldownUntil,
-              CMMotionActivityManager.isActivityAvailable(),
-              CMMotionActivityManager.authorizationStatus() == .authorized else { return }
+    /// Geweckt (SLC, Visit, Region): Motion-Historie prüfen (Abfrage der letzten 60 min, «im Auto» in den letzten 5 min).
+    private func wake(source: String) {
+        guard isEnabled else { return }
+        guard !watchingStop else {
+            // Gleicher Text wird im Protokoll höchstens alle 5 min wiederholt
+            let since = watchStartedAt.map { " seit " + $0.formatted(date: .omitted, time: .shortened) } ?? ""
+            DetectionLog.shared.add("Geweckt: Aufzeichnung läuft bereits\(since) – keine neue Fahrt")
+            return
+        }
+        guard Date() >= cooldownUntil else {
+            DetectionLog.shared.add("Geweckt (\(source)): ignoriert, Fahrt eben beendet (Pause \(Int(Self.cooldown)) s)")
+            return
+        }
+        guard CMMotionActivityManager.isActivityAvailable(),
+              CMMotionActivityManager.authorizationStatus() == .authorized else {
+            DetectionLog.shared.add("Geweckt (\(source)): kein Start – «Bewegung & Fitness» nicht erlaubt")
+            return
+        }
         startMotionUpdates()
         let now = Date()
-        motion.queryActivityStarting(from: now.addingTimeInterval(-300), to: now,
-                                     to: OperationQueue.main) { [weak self] activities, _ in
+        motion.queryActivityStarting(from: now.addingTimeInterval(-MotionWake.lookBack), to: now,
+                                     to: OperationQueue.main) { [weak self] activities, error in
             guard let self else { return }
             let samples = (activities ?? []).map { MotionSample($0) }
-            Task { @MainActor in self.handleWake(samples) }
+            let failed = error != nil
+            Task { @MainActor in self.handleWake(samples, source: source, failed: failed) }
         }
     }
 
-    private func handleWake(_ samples: [MotionSample]) {
-        guard isEnabled, !watchingStop, let last = samples.last else { return }
-        if last.isCar {
-            // Im Hintergrund bleibt nach dem Wecken keine Zeit, die 60 s abzuwarten → sofort starten;
-            // zu kurze Auto-Fahrten (Fehlalarm, Umparkieren) verwirft der Coordinator beim Stopp.
-            lastActivity = last
-            lastAutomotiveAt = Date()
-            automotiveSince = nil
-            onStartDetected?()
-        } else {
-            handle(last)
+    private func handleWake(_ samples: [MotionSample], source: String, failed: Bool) {
+        guard isEnabled, !watchingStop else { return }
+        let assessment = MotionWake.assess(samples, now: Date())
+        DetectionLog.shared.add("Geweckt (\(source)): " + (failed ? "Bewegungsabfrage fehlgeschlagen – " : "")
+                                + MotionWake.summary(samples) + " → "
+                                + (assessment.inCar ? "im Auto" : "kein Start: \(assessment.reason)"))
+        let latest = samples.max(by: { $0.date < $1.date })
+        guard assessment.inCar else {
+            if let latest { handle(latest) }
+            return
         }
+        // Im Hintergrund bleibt nach dem Wecken keine Zeit, die 60 s abzuwarten → sofort starten;
+        // zu kurze Auto-Fahrten (Fehlalarm, Umparkieren) verwirft der Coordinator beim Stopp.
+        lastActivity = latest
+        noteCarMotion(at: assessment.lastCarAt ?? Date())
+        automotiveSince = nil
+        onStartDetected?()
     }
 
     // MARK: Standort-Trigger
@@ -342,11 +454,19 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
         }
         guard isEnabled, let m = manager else { return }
         let status = m.authorizationStatus
-        guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
-        if CLLocationManager.significantLocationChangeMonitoringAvailable() {
+        guard status == .authorizedAlways || status == .authorizedWhenInUse else {
+            DetectionLog.shared.add("Weck-Auslöser nicht aktiv: kein Standortzugriff")
+            return
+        }
+        let slc = CLLocationManager.significantLocationChangeMonitoringAvailable()
+        if slc {
             m.startMonitoringSignificantLocationChanges()
         }
         m.startMonitoringVisits()
+        DetectionLog.shared.add("Weck-Auslöser aktiv: " + (slc ? "wesentliche Standortänderungen, " : "")
+                                + "Aufenthalte, \(places.count) bekannte Orte"
+                                + (status == .authorizedAlways ? "" : " – Standort nur «Beim Verwenden»: iOS weckt "
+                                   + "die App im Hintergrund nicht"))
     }
 
     private func authorizationChanged() {
@@ -400,7 +520,7 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
                 do {
                     for try await event in await m.events {
                         // Ort verlassen → evtl. Fahrtbeginn
-                        if event.state == .unsatisfied { self?.wake() }
+                        if event.state == .unsatisfied { self?.wake(source: "bekannten Ort verlassen") }
                     }
                 } catch {
                     // Monitor beendet – beim nächsten Aktivieren neu
@@ -427,14 +547,14 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
         guard let last = locations.last else { return }
         Task { @MainActor in
             self.lastKnownLocation = last
-            self.wake()
+            self.wake(source: "wesentliche Standortänderung")
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
         let departed = visit.departureDate != Date.distantFuture
         Task { @MainActor in
-            if departed { self.wake() }
+            if departed { self.wake(source: "Aufenthalt beendet") }
         }
     }
 

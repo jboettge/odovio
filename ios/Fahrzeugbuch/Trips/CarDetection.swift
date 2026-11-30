@@ -77,6 +77,8 @@ struct CarConnection: Equatable {
         case carPlayRoute
         /// Gelerntes Bluetooth-Gerät in der Route
         case bluetooth
+        /// Kurzbefehl «Auto verbunden» (Kurzbefehle-Automation «Bluetooth/CarPlay verbindet»)
+        case shortcut
     }
 
     var kind: Kind
@@ -120,20 +122,79 @@ enum CarRouteMatcher {
         outputs.contains { $0.type == carPlayPortType }
     }
 
-    /// Gelerntes Gerät in der Route?
+    /// Gelerntes Gerät in der Route? Zuerst über die Kennung (Adresse ohne Profil-Endung); sonst über den
+    /// Namen, falls iOS dasselbe Auto mit einer anderen Kennung meldet (anderes Profil/Format, z. B. BLE).
+    /// Der Namensabgleich gilt nur für Bluetooth-Ausgänge und nur, wenn genau ein gelerntes Gerät so heisst.
     static func matchingDevice(_ outputs: [AudioPortInfo], devices: [CarDevice]) -> (CarDevice, AudioPortInfo)? {
-        for output in learnable(outputs) {
+        let candidates = learnable(outputs)
+        for output in candidates {
             let key = deviceKey(uid: output.uid, name: output.name)
             if let device = devices.first(where: { $0.id == key }) { return (device, output) }
         }
+        for output in candidates where output.type != carPlayPortType {
+            let name = normalizedName(output.name)
+            guard !name.isEmpty else { continue }
+            let named = devices.filter { normalizedName($0.name) == name }
+            if named.count == 1, let device = named.first { return (device, output) }
+        }
         return nil
+    }
+
+    static func normalizedName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Kurzbezeichnung eines Port-Typs fürs Erkennungsprotokoll.
+    static func portLabel(_ type: String) -> String {
+        switch type {
+        case AVAudioSession.Port.bluetoothA2DP.rawValue: "Bluetooth-Audio (A2DP)"
+        case AVAudioSession.Port.bluetoothHFP.rawValue: "Bluetooth-Freisprechen (HFP)"
+        case AVAudioSession.Port.bluetoothLE.rawValue: "Bluetooth LE"
+        case AVAudioSession.Port.carAudio.rawValue: "CarPlay-Audio"
+        case AVAudioSession.Port.builtInSpeaker.rawValue: "Lautsprecher"
+        case AVAudioSession.Port.builtInReceiver.rawValue: "Hörmuschel"
+        case AVAudioSession.Port.headphones.rawValue: "Kopfhörer (Kabel)"
+        case AVAudioSession.Port.airPlay.rawValue: "AirPlay"
+        case AVAudioSession.Port.usbAudio.rawValue: "USB-Audio"
+        case AVAudioSession.Port.HDMI.rawValue: "HDMI"
+        default: type
+        }
+    }
+
+    /// Ausgänge der Route fürs Protokoll: Typ und Name, keine Kennungen.
+    static func describe(_ outputs: [AudioPortInfo]) -> String {
+        guard !outputs.isEmpty else { return "keine Ausgänge" }
+        return outputs.map { port in
+            let name = port.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = portLabel(port.type)
+            return name.isEmpty || name == label ? label : "\(label) «\(name)»"
+        }.joined(separator: ", ")
+    }
+
+    /// Abgleich mit den gelernten Geräten fürs Protokoll (z. B. «passt: Golf», «Name passt, Kennung nicht»).
+    static func matchDiagnosis(_ outputs: [AudioPortInfo], devices: [CarDevice]) -> String {
+        if devices.isEmpty { return "kein Gerät gelernt" }
+        let candidates = learnable(outputs)
+        if candidates.isEmpty { return "kein Bluetooth-/CarPlay-Ausgang in der Route" }
+        for output in candidates {
+            let key = deviceKey(uid: output.uid, name: output.name)
+            if let device = devices.first(where: { $0.id == key }) { return "gelerntes Gerät «\(device.name)» erkannt" }
+        }
+        if let match = matchingDevice(outputs, devices: devices) {
+            return "gelerntes Gerät «\(match.0.name)» über den Namen erkannt (Kennung abweichend)"
+        }
+        return "Ausgang ist kein gelerntes Gerät (gelernt: "
+            + devices.map { "«\($0.name)»" }.joined(separator: ", ") + ")"
     }
 
     /// Aktuelle Verbindung zum Auto gemäss Einstellung. Eine verbundene CarPlay-Szene zählt immer.
     /// Sind CarPlay und Bluetooth gewählt, gilt zuerst ein gelerntes Gerät (genauere Fahrzeugzuordnung),
     /// sonst CarPlay-Audio – ein Auto ohne CarPlay wird so über Bluetooth erkannt.
+    /// Zuletzt zählt eine Verbindung per Kurzbefehl «Auto verbunden» (`shortcut`, bereits auf Ablauf geprüft) –
+    /// unabhängig von der Einstellung, weil der Nutzer sie ausdrücklich eingerichtet hat.
     static func connection(mode: CarDetectionMode, outputs: [AudioPortInfo], devices: [CarDevice],
-                           carPlaySceneConnected: Bool, carPlayVehicleId: String?) -> CarConnection? {
+                           carPlaySceneConnected: Bool, carPlayVehicleId: String?,
+                           shortcut: ShortcutCarConnection? = nil) -> CarConnection? {
         if carPlaySceneConnected {
             return CarConnection(kind: .carPlayScene, name: "CarPlay", deviceKey: nil, vehicleId: carPlayVehicleId)
         }
@@ -146,6 +207,7 @@ enum CarRouteMatcher {
             return CarConnection(kind: .carPlayRoute, name: port.name.isEmpty ? "CarPlay" : port.name,
                                  deviceKey: nil, vehicleId: carPlayVehicleId)
         }
+        if let shortcut { return ShortcutCarLink.connection(shortcut) }
         return nil
     }
 
@@ -165,9 +227,44 @@ enum CarRouteMatcher {
     static func connectStartAllowed(mode: CarDetectionMode, connection: CarConnection?,
                                     lastCarMotionAt: Date?, now: Date = Date()) -> Bool {
         guard let connection else { return false }
-        guard connection.kind == .carPlayScene || !mode.isOff else { return false }
+        guard connection.kind == .carPlayScene || connection.kind == .shortcut || !mode.isOff else { return false }
         guard let lastCarMotionAt else { return false }
         return now.timeIntervalSince(lastCarMotionAt) <= pairingWindow
+    }
+}
+
+/// Verbindung, die der Kurzbefehl «Auto verbunden» gemeldet hat (UserDefaults, bis «Auto getrennt» bzw. Ablauf).
+struct ShortcutCarConnection: Codable, Equatable {
+    var connectedAt: Date
+    /// Fahrzeug aus dem Kurzbefehl; `nil` = Standardfahrzeug
+    var vehicleId: String?
+    /// Name des Fahrzeugs (Anzeige, Protokoll)
+    var vehicleName: String?
+}
+
+/// Ablauf der Kurzbefehl-Verbindung (reine Logik). Kommt «Auto getrennt» nicht an (Automation aus, iPhone leer),
+/// darf eine alte Verbindung nicht jede spätere Zugfahrt als Autofahrt gelten lassen.
+enum ShortcutCarLink {
+    /// Spätestens nach 12 h ungültig
+    static let maxAge: TimeInterval = 12 * 3600
+    /// Ungültig, wenn seit der Verbindung bzw. dem letzten «im Auto» 2 h vergangen sind
+    static let idleExpiry: TimeInterval = 2 * 3600
+
+    /// `nil` = gültig, sonst Ablaufgrund (fürs Protokoll).
+    static func expiryReason(_ link: ShortcutCarConnection, now: Date, lastCarMotionAt: Date?) -> String? {
+        if now.timeIntervalSince(link.connectedAt) > maxAge { return "älter als 12 h" }
+        let lastActive = max(link.connectedAt, lastCarMotionAt ?? link.connectedAt)
+        if now.timeIntervalSince(lastActive) > idleExpiry { return "seit 2 h keine Autofahrt erkannt" }
+        return nil
+    }
+
+    static func isActive(_ link: ShortcutCarConnection, now: Date, lastCarMotionAt: Date?) -> Bool {
+        expiryReason(link, now: now, lastCarMotionAt: lastCarMotionAt) == nil
+    }
+
+    static func connection(_ link: ShortcutCarConnection) -> CarConnection {
+        let name = link.vehicleName.map { "Kurzbefehl (\($0))" } ?? "Kurzbefehl"
+        return CarConnection(kind: .shortcut, name: name, deviceKey: nil, vehicleId: link.vehicleId)
     }
 }
 
@@ -181,10 +278,14 @@ enum CarConnectionEvent {
 ///
 /// - Die Route (`AVAudioSession.sharedInstance().currentRoute`) wird bei jedem Weck-Ereignis der Automatik
 ///   geprüft (`connectionNow()`); `routeChangeNotification` kommt nur, solange die App läuft – iOS weckt
-///   keine App, wenn sich ein Bluetooth-Gerät verbindet. Zuverlässig ergänzend: Kurzbefehle-Automation
-///   «CarPlay/Bluetooth verbunden → Fahrt starten» (siehe docs/TESTFLIGHT.md).
+///   keine App, wenn sich ein Bluetooth-Gerät verbindet. Ein Auto, das nur zum Freisprechen (HFP) verbunden
+///   ist, erscheint ohne Anruf meist nicht unter `outputs`. `availableInputs` würde es zeigen, verlangt aber die
+///   Kategorie `playAndRecord` (Mikrofon-Session der App) – bewusst nicht genutzt.
+/// - Verlässliches Signal: Kurzbefehl «Auto verbunden»/«Auto getrennt» aus einer Kurzbefehle-Automation
+///   (Bluetooth/CarPlay «Verbindet»/«Trennt»), gespeichert als `ShortcutCarConnection` (siehe docs/TESTFLIGHT.md).
 /// - Datenschutz: Gelesen werden nur Typ, Name und UID der Audio-Ausgänge; kein CoreBluetooth, keine
-///   Berechtigung und kein Usage-String nötig. Gespeichert werden nur die gelernten Geräte (UserDefaults).
+///   Berechtigung und kein Usage-String nötig. Gespeichert werden nur die gelernten Geräte und die
+///   Kurzbefehl-Verbindung (UserDefaults).
 @MainActor
 @Observable
 final class CarConnectionMonitor {
@@ -209,13 +310,19 @@ final class CarConnectionMonitor {
     /// Zuletzt erkannte Verbindung (für Ereignisse und Anzeige)
     private(set) var current: CarConnection?
 
+    /// Verbindung per Kurzbefehl «Auto verbunden» (gültig, nicht abgelaufen; Anzeige)
+    private(set) var shortcutConnection: ShortcutCarConnection?
+
     @ObservationIgnored var onEvent: ((CarConnectionEvent) -> Void)?
+    /// Zuletzt «im Auto» laut iOS (Ablauf der Kurzbefehl-Verbindung); setzt der `TripCoordinator`
+    @ObservationIgnored var lastCarMotionProvider: (() -> Date?)?
     @ObservationIgnored private var routeObserver: NSObjectProtocol?
 
     private enum Keys {
         static let mode = "carDetectionMode"
         static let devices = "carDetectionDevices"
         static let carPlayVehicle = "carDetectionCarPlayVehicle"
+        static let shortcut = "carDetectionShortcutConnection"
     }
 
     private init() {
@@ -228,6 +335,8 @@ final class CarConnectionMonitor {
             devices = []
         }
         carPlayVehicleId = defaults.string(forKey: Keys.carPlayVehicle)
+        shortcutConnection = defaults.data(forKey: Keys.shortcut)
+            .flatMap { try? JSONDecoder().decode(ShortcutCarConnection.self, from: $0) }
         current = nil
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { _ in
@@ -246,6 +355,8 @@ final class CarConnectionMonitor {
         }
         let storedVehicle = defaults.string(forKey: Keys.carPlayVehicle)
         if storedVehicle != carPlayVehicleId { carPlayVehicleId = storedVehicle }
+        shortcutConnection = defaults.data(forKey: Keys.shortcut)
+            .flatMap { try? JSONDecoder().decode(ShortcutCarConnection.self, from: $0) }
         mode = defaults.string(forKey: Keys.mode).flatMap(CarDetectionMode.init(rawValue:)) ?? .off
         refresh(emit: false)
     }
@@ -261,8 +372,63 @@ final class CarConnectionMonitor {
 
     /// Verbindung jetzt (liest die Route neu, ohne Ereignis).
     func connectionNow() -> CarConnection? {
-        CarRouteMatcher.connection(mode: mode, outputs: currentOutputs(), devices: devices,
-                                   carPlaySceneConnected: carPlaySceneConnected, carPlayVehicleId: carPlayVehicleId)
+        connection(outputs: currentOutputs())
+    }
+
+    /// Verbindung für bereits gelesene Ausgänge (dieselben Ausgänge auch fürs Protokoll).
+    func connection(outputs: [AudioPortInfo]) -> CarConnection? {
+        CarRouteMatcher.connection(mode: mode, outputs: outputs, devices: devices,
+                                   carPlaySceneConnected: carPlaySceneConnected, carPlayVehicleId: carPlayVehicleId,
+                                   shortcut: activeShortcutConnection())
+    }
+
+    /// Route und Abgleich in einer Zeile fürs Erkennungsprotokoll.
+    func routeSummary(_ outputs: [AudioPortInfo]) -> String {
+        var text = "Route: " + CarRouteMatcher.describe(outputs)
+        if mode.useBluetooth { text += " – " + CarRouteMatcher.matchDiagnosis(outputs, devices: devices) }
+        if carPlaySceneConnected { text += " – CarPlay-Szene verbunden" }
+        if let link = activeShortcutConnection() {
+            text += " – Kurzbefehl «Auto verbunden» seit "
+                + link.connectedAt.formatted(date: .omitted, time: .shortened)
+        }
+        return text
+    }
+
+    // MARK: Kurzbefehl «Auto verbunden» / «Auto getrennt»
+
+    /// Gültige Kurzbefehl-Verbindung; eine abgelaufene wird entfernt (und protokolliert).
+    func activeShortcutConnection(now: Date = Date()) -> ShortcutCarConnection? {
+        guard let link = shortcutConnection else { return nil }
+        if let reason = ShortcutCarLink.expiryReason(link, now: now, lastCarMotionAt: lastCarMotionProvider?()) {
+            storeShortcut(nil)
+            DetectionLog.shared.add("Kurzbefehl-Verbindung abgelaufen (\(reason))")
+            return nil
+        }
+        return link
+    }
+
+    /// «Auto verbunden» merken (ohne Ereignis – der Coordinator entscheidet über den Start).
+    func setShortcutConnection(vehicleId: String?, vehicleName: String?, at date: Date = Date()) {
+        storeShortcut(ShortcutCarConnection(connectedAt: date, vehicleId: vehicleId, vehicleName: vehicleName))
+        refresh(emit: false)
+    }
+
+    /// «Auto getrennt»: Rückgabe = es war eine Kurzbefehl-Verbindung gespeichert.
+    @discardableResult
+    func clearShortcutConnection() -> Bool {
+        let had = shortcutConnection != nil
+        storeShortcut(nil)
+        refresh(emit: false)
+        return had
+    }
+
+    private func storeShortcut(_ link: ShortcutCarConnection?) {
+        shortcutConnection = link
+        if let link, let data = try? JSONEncoder().encode(link) {
+            UserDefaults.standard.set(data, forKey: Keys.shortcut)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Keys.shortcut)
+        }
     }
 
     /// Lernbare Geräte der aktuellen Route (Anzeige in den Einstellungen).
@@ -277,6 +443,10 @@ final class CarConnectionMonitor {
         let before = current
         current = now
         guard emit else { return }
+        if before != now {
+            let state = now.map { "verbunden mit \($0.name)" } ?? "keine Verbindung zum Auto"
+            DetectionLog.shared.add("Audio-Route geändert: \(state) (\(CarRouteMatcher.describe(currentOutputs())))")
+        }
         switch (before, now) {
         case (nil, let c?):
             onEvent?(.connected(c))
@@ -294,6 +464,7 @@ final class CarConnectionMonitor {
     func setCarPlayScene(connected: Bool) {
         guard carPlaySceneConnected != connected else { return }
         carPlaySceneConnected = connected
+        DetectionLog.shared.add(connected ? "CarPlay-Szene verbunden" : "CarPlay-Szene getrennt")
         refresh()
     }
 

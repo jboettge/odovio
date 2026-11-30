@@ -92,6 +92,10 @@ final class TripCoordinator {
         static let askedAlways = "tripAskedAlwaysLocation"
         /// Orte der Weck-Regionen (Q7): im Hintergrund ohne geöffneten Mandanten aus diesem Cache
         static let monitoredPlaces = "tripMonitoredPlaces"
+        /// Fahrzeuge der Automatik bei gesperrtem Fahrzeugbuch (`AutomationVehicleCache`)
+        static let automationVehicles = "tripAutomationVehicles"
+        /// Letzte Mitteilung «Automatik: kein Fahrzeug» (höchstens alle 6 h)
+        static let vehicleWarningAt = "tripVehicleWarningAt"
     }
 
     /// Auto-Fahrten unter dieser Distanz/Dauer gelten als Fehlalarm (Bus, Umparkieren)
@@ -124,8 +128,10 @@ final class TripCoordinator {
     @ObservationIgnored private var gapCheckRunning = false
     @ObservationIgnored private var finishingParked = false
     @ObservationIgnored private var disconnectStopTask: Task<Void, Never>?
-    /// Nachprüfen der Auto-Verbindung nach «im Auto» ohne Verbindung (Bluetooth verbindet verzögert)
-    @ObservationIgnored private var connectionRecheckTask: Task<Void, Never>?
+    /// Erster GPS-Fix der laufenden Aufzeichnung protokolliert
+    @ObservationIgnored private var firstFixLogged = false
+    /// Start der App einmal protokolliert
+    @ObservationIgnored private var launchLogged = false
     /// Einstellungen werden nach der ersten Entsperrung nachgeladen (didSet schreibt nicht zurück, Q6)
     @ObservationIgnored private var restoringDefaults = false
 
@@ -150,6 +156,13 @@ final class TripCoordinator {
         CarConnectionMonitor.shared.onEvent = { [weak self] event in
             Task { await self?.handleCarEvent(event) }
         }
+        CarConnectionMonitor.shared.lastCarMotionProvider = { [weak self] in self?.detector.lastCarMotionAt }
+        // Route-Änderungen, während die App suspendiert war, nachholen (sonst bleibt `current` veraltet und eine
+        // neue Verbindung meldet kein `.connected`)
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in CarConnectionMonitor.shared.refresh() }
+        }
         // Gesperrte Aufzeichnung (Q1) bzw. zurückgestellte Fahrten nach dem Entsperren abschliessen
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { _ in
@@ -172,6 +185,7 @@ final class TripCoordinator {
             tracks.deleteAll()   // keine Rohdaten ohne angemeldeten Benutzer
         }
         configured = true
+        logLaunchOnce(settings)
         TripNotifications.shared.register()
         resumeIfNeeded()
         finalizeParked()
@@ -190,6 +204,9 @@ final class TripCoordinator {
         privateMunicipalityEnabled = defaults.object(forKey: Keys.privateMunicipality) as? Bool ?? true
         restoringDefaults = false
         CarConnectionMonitor.shared.reloadAfterFirstUnlock()
+        DetectionLog.shared.loadIfNeeded()
+        DetectionLog.shared.add("Erste Entsperrung: Einstellungen geladen, Automatik \(autoDetectEnabled ? "an" : "aus"), "
+                                + "Auto erkennen über \(CarConnectionMonitor.shared.mode.label)")
         configure(settings: settings)
     }
 
@@ -469,6 +486,8 @@ final class TripCoordinator {
         lastHousekeeping = nil
         refreshDetector()
         UserDefaults.standard.removeObject(forKey: Keys.monitoredPlaces)   // Orte des bisherigen Benutzers (Q7)
+        UserDefaults.standard.removeObject(forKey: Keys.automationVehicles)
+        BackgroundStandby.shared.stop(reason: "abgemeldet")
     }
 
     /// Für App-Intents: Fahrt mit dem Standardfahrzeug starten; Rückgabe = Text für Siri/Kurzbefehle.
@@ -496,7 +515,7 @@ final class TripCoordinator {
             return ActionOutcome(ok: false, short: "Nicht angemeldet",
                                  detail: "Kein Fahrzeugbuch verfügbar – bitte in der odovio-App anmelden.", notify: true)
         }
-        guard let vehicle = automationVehicle(store, preferredId: preferredVehicleId) else {
+        guard let vehicle = automationVehicle(forStart: store, preferredId: preferredVehicleId) else {
             return ActionOutcome(ok: false, short: "Kein Standardfahrzeug", detail: DefaultVehicleChoice.missingText,
                                  notify: true)
         }
@@ -556,7 +575,7 @@ final class TripCoordinator {
             lastError = "Keine Schreibberechtigung für diesen Mandanten."
             return
         }
-        guard store.vehicle(id: vehicle.id) != nil else {
+        guard store.vehicle(id: vehicle.id) != nil || isCachedAutomationVehicle(vehicle.id, store: store) else {
             lastError = "Das Fahrzeug gehört nicht zum geöffneten Mandanten."
             return
         }
@@ -591,11 +610,18 @@ final class TripCoordinator {
         recordingPrivate = privateMode
         recordingSource = source
         liveDistanceKm = 0
+        firstFixLogged = false
         detector.recordingStarted(auto: source == "auto")
+        BackgroundStandby.shared.stop(reason: "Fahrt gestartet")
     }
 
     private func recorderDidUpdate(_ location: CLLocation) {
         guard isRecording else { return }
+        if !firstFixLogged {
+            firstFixLogged = true
+            let after = recordingStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+            DetectionLog.shared.add("Aufzeichnung: erster GPS-Fix nach \(after) s")
+        }
         liveDistanceKm = (recorder.distanceMeters / 10).rounded() / 100
         detector.noteLocation(location)
         if stopSuggested && location.speed >= 3 {
@@ -781,27 +807,67 @@ final class TripCoordinator {
     // MARK: Automatik
 
     /// Start der Automatik (CoreMotion «automotive» bzw. Verbindung zum Auto). Mit Auto-Erkennung startet
-    /// «automotive» nur, wenn CarPlay bzw. ein gelerntes Bluetooth-Gerät verbunden ist (Route bei jedem
-    /// Weck-Ereignis neu gelesen); `known` = Verbindung, die den Start ausgelöst hat.
-    private func autoStart(connection known: CarConnection? = nil) async {
-        guard autoDetectEnabled, !isRecording, !isFinishing else { return }
+    /// «automotive» nur, wenn CarPlay, ein gelerntes Bluetooth-Gerät oder der Kurzbefehl «Auto verbunden» eine
+    /// Verbindung meldet (Route bei jedem Aufruf neu gelesen); `known` = Verbindung, die den Start ausgelöst hat.
+    /// Jeder Abbruch wird mit Grund im Erkennungsprotokoll festgehalten.
+    private func autoStart(connection known: CarConnection? = nil, trigger: String = "iOS-Fahrterkennung") async {
+        let log = DetectionLog.shared
+        guard autoDetectEnabled else {
+            log.add("Kein Start (\(trigger)): «Fahrten automatisch erkennen» ist aus")
+            return
+        }
+        guard !isRecording else {
+            let since = recordingStartedAt.map { " seit " + $0.formatted(date: .omitted, time: .shortened) } ?? ""
+            log.add("Kein neuer Start (\(trigger)): Aufzeichnung läuft bereits\(since) (\(recordingSource ?? "?"))")
+            return
+        }
+        guard !isFinishing else {
+            log.add("Kein Start (\(trigger)): die vorherige Fahrt wird noch abgeschlossen")
+            return
+        }
         #if DEBUG
         if Demo.isActive { return }
         #endif
+        guard configured, settings != nil else {
+            log.add("Kein Start (\(trigger)): App noch nicht eingerichtet")
+            return
+        }
         let car = CarConnectionMonitor.shared
-        let connection = known ?? car.connectionNow()
+        let outputs = car.currentOutputs()
+        let connection = known ?? car.connection(outputs: outputs)
+        log.add("Prüfung (\(trigger), App \(Self.appStateLabel)): Auto erkennen über \(car.mode.label); "
+                + car.routeSummary(outputs))
         guard known != nil || CarRouteMatcher.motionStartAllowed(mode: car.mode, connection: connection) else {
-            // iOS meldet «im Auto», aber (noch) keine Verbindung: Autoradio/CarPlay verbindet oft erst nach
-            // dem Losfahren → Route kurz nachprüfen; eine neue Verbindung startet über handleCarEvent.
-            scheduleConnectionRecheck()
+            // iOS meldet «im Auto», aber (noch) keine Verbindung: Autoradio/CarPlay verbindet oft erst nach dem
+            // Losfahren → App kurz wach halten und die Route mehrmals neu lesen
+            log.add("Kein Start: iOS meldet «im Auto», aber keine Verbindung zum Auto (\(car.mode.label))")
+            startStandby(reason: "warte auf Verbindung zum Auto")
             return
         }
-        guard let store = await currentStore(), store.canWrite else { return }
-        guard let vehicle = automationVehicle(store, preferredId: connection?.vehicleId) else {
+        guard let store = await currentStore() else {
+            log.add("Kein Start: kein Fahrzeugbuch geöffnet (nicht angemeldet oder Mandant nicht geladen)")
+            return
+        }
+        guard store.canWrite else {
+            log.add("Kein Start: keine Schreibberechtigung im Fahrzeugbuch «\(store.tenant.slug)»")
+            return
+        }
+        if !store.isPersistenceBlocked { saveAutomationVehicles(store) }
+        guard let vehicle = automationVehicle(forStart: store, preferredId: connection?.vehicleId) else {
             lastError = "Automatik: " + DefaultVehicleChoice.missingText
+            log.add("Kein Start: kein Fahrzeug bestimmbar (" + vehicleDiagnosis(store, preferredId: connection?.vehicleId)
+                    + ")")
+            await warnMissingVehicle()
             return
         }
+        let via = connection.map { " über \($0.name)" } ?? ""
+        let cached = store.vehicle(id: vehicle.id) == nil ? " (Fahrzeugbuch gesperrt, Fahrzeug aus Zwischenspeicher)" : ""
         await startRecording(vehicle: vehicle, privateMode: autoPrivateMode, source: "auto")
+        if isRecording && recordingSource == "auto" {
+            log.add("Fahrt gestartet: «\(vehicle.name)»\(via)\(cached)")
+        } else if !isRecording {
+            log.add("Kein Start: " + (lastError ?? "Aufzeichnung nicht gestartet"))
+        }
     }
 
     /// CarPlay/Bluetooth verbunden bzw. getrennt (`CarConnectionMonitor`).
@@ -814,50 +880,257 @@ final class TripCoordinator {
         case .connected(let connection):
             disconnectStopTask?.cancel()
             disconnectStopTask = nil
-            guard autoDetectEnabled, !isRecording, !isFinishing,
-                  CarRouteMatcher.connectStartAllowed(mode: CarConnectionMonitor.shared.mode, connection: connection,
-                                                      lastCarMotionAt: detector.lastCarMotionAt) else { return }
-            connectionRecheckTask?.cancel()
-            connectionRecheckTask = nil
-            await autoStart(connection: connection)
-        case .disconnected:
-            // Starkes Stopp-Signal, aber mit Karenz (Tankstopp, kurz unterbrochene Verbindung)
-            guard isRecording, recordingSource == "auto" else { return }
-            disconnectStopTask?.cancel()
-            disconnectStopTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(TripCoordinator.disconnectGrace * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                await self?.stopAfterDisconnect()
+            guard autoDetectEnabled, !isRecording, !isFinishing else { return }
+            let mode = CarConnectionMonitor.shared.mode
+            if !CarRouteMatcher.connectStartAllowed(mode: mode, connection: connection,
+                                                    lastCarMotionAt: detector.lastCarMotionAt) {
+                // iOS hat die Fahrt evtl. erkannt, während die App suspendiert war → Historie prüfen
+                if let result = await detector.assessNow(), result.assessment.inCar {
+                    detector.noteCarMotion(at: result.assessment.lastCarAt)
+                }
             }
+            guard CarRouteMatcher.connectStartAllowed(mode: mode, connection: connection,
+                                                      lastCarMotionAt: detector.lastCarMotionAt) else {
+                DetectionLog.shared.add("Verbunden mit \(connection.name), iOS meldet (noch) keine Fahrt – Start, "
+                                        + "sobald iOS «im Auto» meldet")
+                if UIApplication.shared.applicationState != .active {
+                    startStandby(reason: "verbunden mit \(connection.name), warte auf iOS-Fahrterkennung")
+                }
+                return
+            }
+            await autoStart(connection: connection, trigger: "Verbindung \(connection.name)")
+        case .disconnected(let connection):
+            scheduleDisconnectStop(trigger: "\(connection.name) getrennt")
         }
     }
 
-    /// Route nach 15 s, 45 s und 90 s erneut lesen (solange die App wach ist). Kommt eine Verbindung hinzu,
-    /// meldet der Monitor `.connected` und `handleCarEvent` startet die Fahrt (Fenster `pairingWindow`).
-    private func scheduleConnectionRecheck() {
-        guard connectionRecheckTask == nil, !CarConnectionMonitor.shared.mode.isOff else { return }
-        connectionRecheckTask = Task { [weak self] in
-            for delay in [15.0, 30.0, 45.0] {
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
-                if self.isRecording { break }
-                CarConnectionMonitor.shared.refresh()
-            }
-            self?.connectionRecheckTask = nil
+    /// Trennen = starkes Stopp-Signal für automatische Fahrten, mit Karenz (Tankstopp, kurz unterbrochene
+    /// Verbindung).
+    private func scheduleDisconnectStop(trigger: String) {
+        guard isRecording, recordingSource == "auto" else {
+            if isRecording { DetectionLog.shared.add("\(trigger): manuelle Fahrt läuft weiter") }
+            return
+        }
+        DetectionLog.shared.add("Stopp-Signal: \(trigger) – Fahrt endet nach \(Int(Self.disconnectGrace / 60)) min, "
+                                + "falls das Auto steht")
+        disconnectStopTask?.cancel()
+        disconnectStopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(TripCoordinator.disconnectGrace * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.stopAfterDisconnect()
         }
     }
 
     private func stopAfterDisconnect() async {
         disconnectStopTask = nil
-        guard isRecording, recordingSource == "auto", CarConnectionMonitor.shared.connectionNow() == nil else { return }
+        guard isRecording, recordingSource == "auto" else { return }
+        if let connection = CarConnectionMonitor.shared.connectionNow() {
+            DetectionLog.shared.add("Kein Stopp: wieder verbunden mit \(connection.name)")
+            return
+        }
         // Fährt noch (Verbindung nur weg)? Dann regulär über die Bewegungserkennung beenden
-        guard !detector.movedRecently(within: 60) else { return }
+        guard !detector.movedRecently(within: 60) else {
+            DetectionLog.shared.add("Kein Stopp nach Trennung: das Auto fährt noch (Stopp-Erkennung entscheidet)")
+            return
+        }
+        DetectionLog.shared.add("Fahrt beendet: Verbindung zum Auto getrennt")
         _ = await stop()   // Ende = letzter Bewegungspunkt
     }
 
     private func autoStop() async {
         guard isRecording, recordingSource == "auto" else { return }
+        DetectionLog.shared.add("Fahrt beendet: Stopp-Erkennung")
         _ = await stop()
+    }
+
+    // MARK: Bereitschaft (App kurz wach halten)
+
+    /// Nach «im Auto» ohne Verbindung bzw. nach «Auto verbunden» ohne Fahrt: alle 10 s Route und Bewegung prüfen
+    /// (höchstens 3 min, `BackgroundStandby`).
+    private func startStandby(reason: String, ignoreCooldown: Bool = false) {
+        guard autoDetectEnabled, !isRecording else { return }
+        BackgroundStandby.shared.start(reason: reason, ignoreCooldown: ignoreCooldown) { [weak self] in
+            guard let self else { return "App beendet" }
+            return await self.standbyCheck()
+        }
+    }
+
+    /// Eine Prüfung der Bereitschaft: `nil` = weiter warten, sonst Ergebnis.
+    private func standbyCheck() async -> String? {
+        if isRecording { return "Fahrt läuft" }
+        guard autoDetectEnabled else { return "Automatik ausgeschaltet" }
+        let car = CarConnectionMonitor.shared
+        let connection = car.connectionNow()
+        func startAllowed() -> Bool {
+            CarRouteMatcher.connectStartAllowed(mode: car.mode, connection: connection,
+                                                lastCarMotionAt: detector.lastCarMotionAt)
+        }
+        if !startAllowed(), let result = await detector.assessNow() {
+            if result.assessment.onFoot { return "iOS meldet «zu Fuss»" }
+            if result.assessment.inCar { detector.noteCarMotion(at: result.assessment.lastCarAt) }
+        }
+        guard let found = connection, startAllowed() else { return nil }
+        DetectionLog.shared.add("Bereitschaft: verbunden mit \(found.name) und «im Auto» → Start")
+        await autoStart(connection: found, trigger: "Bereitschaft")
+        return isRecording ? "Fahrt gestartet" : "Start nicht möglich (siehe oben)"
+    }
+
+    // MARK: Kurzbefehle «Auto verbunden» / «Auto getrennt»
+
+    /// Kurzbefehl «Auto verbunden»: Verbindung merken. Startet nur dann eine Fahrt, wenn iOS kürzlich
+    /// (`pairingWindow`) «im Auto» gemeldet hat; sonst wartet die Bereitschaft bis 3 min auf die Fahrterkennung
+    /// (danach startet das nächste Weck-Ereignis die Fahrt über diese Verbindung).
+    func carConnectedFromIntent(vehicleId: String?, vehicleName: String?) async -> String {
+        guard configured, settings != nil else { return "Bitte die odovio-App einmal öffnen." }
+        let car = CarConnectionMonitor.shared
+        car.setShortcutConnection(vehicleId: vehicleId, vehicleName: vehicleName)
+        disconnectStopTask?.cancel()
+        disconnectStopTask = nil
+        DetectionLog.shared.add("Kurzbefehl «Auto verbunden»" + (vehicleName.map { " (Fahrzeug «\($0)»)" } ?? "")
+                                + ", App \(Self.appStateLabel)")
+        if isRecording { return "Auto verbunden – die Fahrt läuft bereits." }
+        guard autoDetectEnabled else {
+            DetectionLog.shared.add("Kein Start: «Fahrten automatisch erkennen» ist aus")
+            return "Auto verbunden. «Fahrten automatisch erkennen» ist aus – Fahrten startest du mit «Fahrt starten»."
+        }
+        #if DEBUG
+        if Demo.isActive { return "Im Demo-Modus nicht verfügbar." }
+        #endif
+        if let result = await detector.assessNow() {
+            DetectionLog.shared.add("Bewegung: \(result.summary) → "
+                                    + (result.assessment.inCar ? "im Auto" : result.assessment.reason))
+            if result.assessment.inCar { detector.noteCarMotion(at: result.assessment.lastCarAt) }
+        } else {
+            DetectionLog.shared.add("Bewegung: nicht verfügbar («Bewegung & Fitness» erlaubt?)")
+        }
+        guard let connection = car.connectionNow() else { return "Auto verbunden." }
+        if CarRouteMatcher.connectStartAllowed(mode: car.mode, connection: connection,
+                                               lastCarMotionAt: detector.lastCarMotionAt) {
+            await autoStart(connection: connection, trigger: "Kurzbefehl «Auto verbunden»")
+            if isRecording, let id = recordingVehicleId {
+                let name = settings?.store?.vehicle(id: id)?.name ?? vehicleName ?? "dem Fahrzeug"
+                return "Fahrt mit \(name) gestartet."
+            }
+            return lastError ?? "Auto verbunden – die Fahrt konnte nicht gestartet werden."
+        }
+        startStandby(reason: "Kurzbefehl «Auto verbunden», warte auf iOS-Fahrterkennung", ignoreCooldown: true)
+        return "Auto verbunden. Die Fahrt startet, sobald iOS die Fahrt erkennt."
+    }
+
+    /// Kurzbefehl «Auto getrennt»: Verbindung vergessen; automatische Fahrt wie beim Trennen nach Karenz beenden.
+    func carDisconnectedFromIntent() async -> String {
+        CarConnectionMonitor.shared.clearShortcutConnection()
+        DetectionLog.shared.add("Kurzbefehl «Auto getrennt», App \(Self.appStateLabel)")
+        BackgroundStandby.shared.stop(reason: "Kurzbefehl «Auto getrennt»")
+        guard isRecording else { return "Auto getrennt." }
+        guard recordingSource == "auto" else {
+            DetectionLog.shared.add("Kurzbefehl «Auto getrennt»: manuelle Fahrt läuft weiter")
+            return "Auto getrennt. Die manuell gestartete Fahrt läuft weiter – beenden mit «Fahrt beenden»."
+        }
+        scheduleDisconnectStop(trigger: "Kurzbefehl «Auto getrennt»")
+        return "Auto getrennt – die Fahrt endet in \(Int(Self.disconnectGrace / 60)) min, sobald das Auto steht."
+    }
+
+    /// Fahrzeuge für die Auswahl im Kurzbefehl «Auto verbunden».
+    func intentVehicles() async -> [AutomationVehicleCache.Entry] {
+        if let store = await currentStore(), !store.vehicleList.isEmpty {
+            return store.vehicleList.map { AutomationVehicleCache.Entry(id: $0.id, name: $0.name) }
+        }
+        return cachedAutomationVehicles()?.vehicles ?? []
+    }
+
+    // MARK: Fahrzeug der Automatik
+
+    /// Wie `automationVehicle`, bei gesperrtem Fahrzeugbuch (keine Fahrzeuge lesbar) aus dem Zwischenspeicher.
+    private func automationVehicle(forStart store: TenantStore, preferredId: String?) -> Vehicle? {
+        if let vehicle = automationVehicle(store, preferredId: preferredId) { return vehicle }
+        guard store.isPersistenceBlocked, store.vehicleList.isEmpty,
+              let cache = cachedAutomationVehicles(), cache.tenant == store.tenant.slug,
+              let entry = cache.choose(preferredId: preferredId) else { return nil }
+        return Vehicle(id: entry.id, name: entry.name)
+    }
+
+    private func isCachedAutomationVehicle(_ id: String, store: TenantStore) -> Bool {
+        guard store.isPersistenceBlocked, let cache = cachedAutomationVehicles(),
+              cache.tenant == store.tenant.slug else { return false }
+        return cache.vehicles.contains { $0.id == id }
+    }
+
+    private func cachedAutomationVehicles() -> AutomationVehicleCache? {
+        UserDefaults.standard.data(forKey: Keys.automationVehicles)
+            .flatMap { try? JSONDecoder().decode(AutomationVehicleCache.self, from: $0) }
+    }
+
+    /// Fahrzeuge und Standardfahrzeug merken (nur aus einem lesbaren Fahrzeugbuch).
+    private func saveAutomationVehicles(_ store: TenantStore) {
+        guard !store.isPersistenceBlocked else { return }
+        let cache = AutomationVehicleCache(tenant: store.tenant.slug,
+                                           vehicles: store.vehicleList.map { .init(id: $0.id, name: $0.name) },
+                                           defaultId: store.explicitDefaultVehicleId)
+        guard cache != cachedAutomationVehicles() else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(cache), forKey: Keys.automationVehicles)
+    }
+
+    /// Nach Änderung von Standardfahrzeug bzw. Gerätezuordnung (Einstellungen).
+    func refreshAutomationVehicles() {
+        guard let store = settings?.store else { return }
+        saveAutomationVehicles(store)
+    }
+
+    private func vehicleDiagnosis(_ store: TenantStore, preferredId: String?) -> String {
+        let count = store.vehicleList.count
+        var parts = ["\(count) Fahrzeug(e) lesbar"]
+        if store.isPersistenceBlocked { parts.append("Fahrzeugbuch gesperrt (iPhone gesperrt)") }
+        parts.append(store.explicitDefaultVehicleId == nil ? "kein Standardfahrzeug gewählt" : "Standardfahrzeug gesetzt")
+        if let preferredId, store.vehicle(id: preferredId) == nil { parts.append("zugeordnetes Fahrzeug fehlt") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Mitteilung «kein Fahrzeug» höchstens alle 6 h (im Hintergrund sieht der Nutzer `lastError` nicht).
+    private func warnMissingVehicle() async {
+        let defaults = UserDefaults.standard
+        let last = defaults.object(forKey: Keys.vehicleWarningAt) as? Date ?? .distantPast
+        guard Date().timeIntervalSince(last) > 6 * 3600 else { return }
+        defaults.set(Date(), forKey: Keys.vehicleWarningAt)
+        await TripNotifications.shared.notifyInfo(title: "Fahrt nicht aufgezeichnet",
+                                                  body: DefaultVehicleChoice.missingText)
+    }
+
+    // MARK: Protokoll
+
+    private static var appStateLabel: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "im Vordergrund"
+        case .inactive: return "inaktiv"
+        case .background: return "im Hintergrund"
+        @unknown default: return "unbekannt"
+        }
+    }
+
+    private var locationLabel: String {
+        switch authorizer.status {
+        case .authorizedAlways: return "Immer"
+        case .authorizedWhenInUse: return "Beim Verwenden"
+        case .denied: return "abgelehnt"
+        case .restricted: return "eingeschränkt"
+        case .notDetermined: return "nicht gefragt"
+        @unknown default: return "unbekannt"
+        }
+    }
+
+    /// Ein Eintrag je Prozessstart: zeigt im Protokoll, ob und wie iOS die App geweckt hat.
+    private func logLaunchOnce(_ settings: AppSettings) {
+        guard !launchLogged else { return }
+        launchLogged = true
+        var text = "App gestartet (\(Self.appStateLabel)): Automatik \(autoDetectEnabled ? "an" : "aus"), "
+            + "Auto erkennen über \(CarConnectionMonitor.shared.mode.label), Standort \(locationLabel), "
+            + "Bewegung & Fitness \(MotionPermission.isAuthorized ? "erlaubt" : "nicht erlaubt")"
+        if settings.awaitingFirstUnlock {
+            text += " – vor der ersten Entsperrung: Einstellungen noch gesperrt, Automatik startet erst danach"
+        } else if !UIApplication.shared.isProtectedDataAvailable {
+            text += " – iPhone gesperrt"
+        }
+        DetectionLog.shared.add(text)
     }
 
     private func refreshDetector() {
@@ -888,6 +1161,7 @@ final class TripCoordinator {
             return MonitoredPlace(id: p.id, lat: lat, lon: lon, radius: Double(p.radiusM))
         }
         defaults.set(try? JSONEncoder().encode(list), forKey: Keys.monitoredPlaces)
+        saveAutomationVehicles(store)
         return list
     }
 
@@ -897,6 +1171,10 @@ final class TripCoordinator {
         // Fehlalarm der Automatik (Bus, Umparkieren) verwerfen
         if a.source == "auto" && (track.distanceKm < Self.minAutoDistanceKm
                                   || track.endAt.timeIntervalSince(track.startAt) < Self.minAutoDuration) {
+            let seconds = Int(track.endAt.timeIntervalSince(track.startAt))
+            DetectionLog.shared.add("Fahrt verworfen: zu kurz (" + String(format: "%.2f", track.distanceKm)
+                                    + " km, \(seconds) s; Minimum \(Self.minAutoDistanceKm) km, "
+                                    + "\(Int(Self.minAutoDuration)) s)")
             return nil
         }
         guard let settings else { return nil }

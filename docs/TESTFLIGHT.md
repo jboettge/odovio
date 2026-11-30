@@ -81,23 +81,61 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
 - Einstellung: odovio › Einstellungen › Fahrtenbuch › **Auto erkennen über**: Schalter «CarPlay» und «Bluetooth» unabhängig (auch beide – Autos ohne CarPlay werden dann über das gelernte Bluetooth-Gerät erkannt; beide aus = nur «Bewegung & Fitness»).
   Bluetooth: im Auto «Aktuell verbundenes Gerät als Auto übernehmen» (gelernt werden Name und Port-UID des
   Audio-Ausgangs aus `AVAudioSession.currentRoute`: A2DP/HFP/LE bzw. CarPlay-Audio), mehrere Geräte möglich, je
-  Gerät optional ein Fahrzeug (Automatik bucht dann auf dieses Fahrzeug).
-- Intelligente Erkennung: **Die Fahrt erkennt iOS** (CoreMotion «automotive»); CarPlay bzw. ein gelerntes
-  Bluetooth-Gerät bestätigen, **dass** man im Auto sitzt (nicht Zug/Tram/Bus) und **in welchem** (Fahrzeug der
-  Verbindung). Beide Signale müssen innerhalb von 5 min zusammenkommen (`pairingWindow`): Verbindet das Autoradio
-  erst nach dem Losfahren, prüft die App die Route nach 15/45/90 s erneut bzw. startet beim Verbinden
-  (`routeChangeNotification`). Verbinden allein (Auto steht, Radio an) startet keine Fahrt. Trennen = Stopp-Signal
-  mit 2 min Karenz (Tankstopp); fährt das Auto noch, entscheidet die normale Stopp-Erkennung.
-- **iOS weckt Apps nicht, wenn sich ein Bluetooth-Gerät oder CarPlay verbindet.** Zuverlässig ergänzend (Hinweis
-  auch in der Einstellung): App «Kurzbefehle» › Automation › «+» › **CarPlay** bzw. **Bluetooth** (das Auto) ›
-  «Verbindet» → Aktion **Fahrt starten** (odovio, «Sofort ausführen»); «Trennt» → **Fahrt beenden**. Die Intents
-  nutzen das Standardfahrzeug (Siri/Kurzbefehle wählen kein Fahrzeug je Gerät).
+  Gerät optional ein Fahrzeug (Automatik bucht dann auf dieses Fahrzeug). Abgleich über die Adresse ohne
+  Profil-Endung (`-tacl`/`-tsco`), sonst über den Namen, wenn genau ein gelerntes Gerät so heisst.
+- Intelligente Erkennung: **Die Fahrt erkennt iOS** (CoreMotion «automotive»); CarPlay, ein gelerntes
+  Bluetooth-Gerät oder der Kurzbefehl «Auto verbunden» bestätigen, **dass** man im Auto sitzt (nicht
+  Zug/Tram/Bus) und **in welchem** (Fahrzeug der Verbindung). Beide Signale müssen innerhalb von 5 min
+  zusammenkommen (`pairingWindow`). Verbinden allein (Auto steht, Radio an) startet keine Fahrt. Trennen bzw.
+  «Auto getrennt» = Stopp-Signal mit 2 min Karenz (Tankstopp); fährt das Auto noch, entscheidet die normale
+  Stopp-Erkennung.
+- Weck-Ereignis (wesentliche Standortänderung, Aufenthalt beendet, bekannter Ort verlassen) → CoreMotion-Historie
+  der letzten 60 min (`MotionWake`): Start, wenn in den letzten 5 min eine «im Auto»-Phase (≥ mittlere
+  Sicherheit) lag und die letzte Meldung weder «zu Fuss» noch seit ≥ 3 min reines «stillstehend» ist.
+  Früher zählte nur die letzte Meldung der letzten 5 min – eine andauernde Fahrt (CoreMotion meldet nur
+  Wechsel) oder eine unsichere letzte Meldung verhinderte den Start.
+- **Bereitschaft** (`BackgroundStandby`): Meldet iOS «im Auto», aber die Route zeigt (noch) kein Auto, hält die
+  App sich höchstens 3 min wach (`CLBackgroundActivitySession` + Standort-Updates, blaue Statusanzeige) und
+  liest alle 10 s Route und Bewegung neu; Verbindung da → Start, «zu Fuss» → Ende. Nach einer erfolglosen
+  Bereitschaft 15 min Pause (Zug/Bus). Früher: Nachprüfung nach 15/45/90 s per `Task.sleep` – lief im
+  Hintergrund nie, weil iOS die App nach dem Wecken nach wenigen Sekunden suspendiert.
+- **Gesperrtes iPhone**: Die Mandantendatei hat den Dateischutz «completeUnlessOpen». Weckt iOS die (beendete)
+  App bei gesperrtem iPhone, sind die Fahrzeuge nicht lesbar – früher fand die Automatik dann kein Fahrzeug und
+  startete nichts (nur `lastError`, unsichtbar). Jetzt merkt sich die App Kennung/Name der Fahrzeuge und das
+  Standardfahrzeug in den UserDefaults (`AutomationVehicleCache`); die Fahrt wird wie bisher als ausstehend
+  gespeichert und beim Entsperren übernommen. Fehlt ein Fahrzeug trotzdem: Mitteilung (höchstens alle 6 h).
+- **Kurzbefehle «Auto verbunden» / «Auto getrennt»** (verlässliches Verbindungssignal – iOS weckt Apps nicht,
+  wenn sich ein Bluetooth-Gerät oder CarPlay verbindet, und ein nur zum Freisprechen verbundenes Auto erscheint
+  ohne Anruf nicht in `currentRoute.outputs`). Einrichtung (Hinweis auch in der Einstellung): App «Kurzbefehle» ›
+  Automation › «+» › **Bluetooth** (das Auto) bzw. **CarPlay** › «Verbindet» › «Sofort ausführen» › Aktion
+  **Auto verbunden** (optional Fahrzeug); zweite Automation «Trennt» › **Auto getrennt**.
+  «Auto verbunden» merkt sich die Verbindung (UserDefaults, mit Zeitstempel; gilt bis «Auto getrennt», höchstens
+  12 h bzw. 2 h ohne erkannte Autofahrt) und startet selbst keine Fahrt – ausser iOS hat in den letzten 5 min
+  «im Auto» gemeldet (CoreMotion-Historie wird dafür sofort abgefragt); sonst Bereitschaft bis 3 min, danach
+  startet das nächste Weck-Ereignis die Fahrt über diese Verbindung. Ohne Fahrterkennung weiterhin möglich:
+  «Verbindet» → **Fahrt starten**, «Trennt» → **Fahrt beenden** (Standardfahrzeug).
+- **Erkennungsprotokoll**: Einstellungen › Fahrtenbuch › Auto erkennen über › «Erkennungsprotokoll» (Teilen als
+  Text, Löschen). Ringpuffer 300 Einträge, Datei `Application Support/detection-log.json`
+  (`completeUntilFirstUserAuthentication`). Protokolliert: App-Start (Vorder-/Hintergrund, Automatik,
+  Standort-/Bewegungsberechtigung, gesperrt/vor erster Entsperrung), aktive Weck-Auslöser, jedes Weck-Ereignis
+  mit Bewegungs-Zusammenfassung und Entscheid, Audio-Route (Typ + Name, ohne Kennungen) und Geräte-Abgleich,
+  jeden Abbruchgrund (Automatik aus, vorherige Fahrt wird abgeschlossen, kein Fahrzeugbuch, keine
+  Schreibberechtigung, kein Fahrzeug, Fahrt eben beendet, Aufzeichnung läuft bereits), Bereitschaft,
+  Fahrzeugwahl, Start, erster GPS-Fix, Stopp-Signale, verworfene zu kurze Fahrten. **Keine Koordinaten, Orte
+  oder Adressen.**
+- HFP über `availableInputs` bewusst nicht: verlangt die Kategorie `playAndRecord` (Mikrofon-Session der App,
+  kann die Wiedergabe anderer Apps beeinflussen) – stattdessen Kurzbefehl.
 - Datenschutz: `currentRoute` braucht keine Berechtigung und keinen Usage-String (kein CoreBluetooth); keine neue
-  Required-Reason-API → `PrivacyInfo.xcprivacy` unverändert. Gespeichert werden nur die gelernten Geräte
-  (Name, UID, Fahrzeug) in den UserDefaults, nichts verlässt das Gerät.
-- Gerätetest: Route mit verbundenem Autoradio ohne laufende Wiedergabe (zeigt `currentRoute` A2DP/HFP?), CarPlay
-  kabelgebunden/kabellos (`.carAudio`), Routenwechsel bei laufender Aufzeichnung im Hintergrund, Tankstopp < 2 min
-  und > 2 min, Kurzbefehle-Automation «Verbindet/Trennt».
+  Required-Reason-API → `PrivacyInfo.xcprivacy` unverändert. Gespeichert werden die gelernten Geräte (Name, UID,
+  Fahrzeug), die Kurzbefehl-Verbindung, Fahrzeug-Kennungen/-Namen für die Automatik (UserDefaults) und das
+  Erkennungsprotokoll – nichts verlässt das Gerät, ausser der Nutzer teilt das Protokoll.
+- Gerätetest (TestFlight): Protokoll löschen → eine Fahrt mit verbundenem Auto (Musik über Bluetooth), iPhone
+  gesperrt, App vorher aus dem App-Umschalter **nicht** wegwischen (Force-Quit verhindert das Wecken) → danach
+  Protokoll teilen. Erwartet: «App gestartet (im Hintergrund)» bzw. «Geweckt (…)», «Prüfung … Route:
+  Bluetooth-Audio (A2DP) «…» – gelerntes Gerät … erkannt», «Fahrt gestartet». Zeigt die Route im Hintergrund
+  kein Auto, obwohl verbunden → Kurzbefehle «Auto verbunden»/«Auto getrennt» einrichten und erneut testen.
+  Weiter: CarPlay kabelgebunden/kabellos (`.carAudio`), Tankstopp < 2 min und > 2 min, App im Vordergrund und
+  Bluetooth verbindet erst nach dem Losfahren.
 
 ## Environment `testflight` und Tag-Schutz (in GitHub einzurichten)
 
