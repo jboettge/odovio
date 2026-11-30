@@ -95,6 +95,25 @@ jobs:
         working-directory: ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: App-Intent-Texte ohne geschützte Begriffe (ITMS-90626)
+        # App Store Connect lehnt Intent-Titel/-Beschreibungen/-Phrasen mit «iPhone», «iPad», «Siri», «Apple» ab
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          bad = []
+          for f in pathlib.Path("ios/Fahrzeugbuch").rglob("*.swift"):
+              text = f.read_text(encoding="utf-8")
+              if "AppIntent" not in text and "AppShortcut" not in text:
+                  continue
+              for no, line in enumerate(text.splitlines(), 1):
+                  code = line.split("//", 1)[0]
+                  for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', code):
+                      if re.search(r"iphone|ipad|siri|\bapple\b", lit, re.I):
+                          bad.append(f"{f}:{no}: {lit}")
+          if bad:
+              print("::error::Geschützte Begriffe in App-Intent-Texten:\n" + "\n".join(bad))
+              sys.exit(1)
+          PY
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build + Unit-Tests (Simulator, ohne Signierung)

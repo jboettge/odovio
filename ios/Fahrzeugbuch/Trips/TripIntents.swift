@@ -95,7 +95,7 @@ struct VehicleEntityQuery: EntityQuery {
 struct CarConnectedIntent: AppIntent {
     static let title: LocalizedStringResource = "Auto verbunden"
     static let description: IntentDescription? = IntentDescription(
-        "Meldet odovio, dass das iPhone mit dem Auto verbunden ist. Die Fahrt startet, sobald iOS die Fahrt erkennt.")
+        "Meldet odovio, dass das Auto verbunden ist. Die Fahrt startet, sobald die Fahrt erkannt wird.")
     static let openAppWhenRun: Bool = false
 
     /// Fahrzeug dieser Verbindung; leer = Standardfahrzeug
@@ -115,7 +115,7 @@ struct CarConnectedIntent: AppIntent {
 struct CarDisconnectedIntent: AppIntent {
     static let title: LocalizedStringResource = "Auto getrennt"
     static let description: IntentDescription? = IntentDescription(
-        "Meldet odovio, dass das iPhone nicht mehr mit dem Auto verbunden ist. Eine automatische Fahrt endet kurz danach.")
+        "Meldet odovio, dass das Auto nicht mehr verbunden ist. Eine automatische Fahrt endet kurz danach.")
     static let openAppWhenRun: Bool = false
 
     @MainActor
