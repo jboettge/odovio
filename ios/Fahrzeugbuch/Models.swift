@@ -331,7 +331,18 @@ struct ArticleUsage: Hashable {
 struct TenantInfo: Codable, Hashable, Identifiable {
     var slug: String
     var role: String
+    /// Fahrzeug-Scope (geteilte Fahrzeuge eines fremden Fahrzeugbuchs, keine Mitgliedschaft): freigegebene
+    /// Fahrzeug-IDs; `nil` = Mitglied mit vollem Zugriff. Nur in der App gebildet (`VehicleScope.tenants`).
+    var vehicleScope: [String]? = nil
+    /// Anzeigename des Fahrzeugbuchs (geteilte Fahrzeuge)
+    var name: String? = nil
+    /// Fahrzeug-Scope mit gemischten Rollen: Fahrzeuge mit Leserolle (Rolle des Mandanten ist dann «write»)
+    var readOnlyVehicles: [String]? = nil
     var id: String { slug }
+    /// Nur freigegebene Fahrzeuge (docs/FAHRZEUG-TEILEN.md): keine Stammdaten, Mitglieder, Abschlüsse
+    var isVehicleScoped: Bool { vehicleScope != nil }
+    /// Anzeigename (Name, sonst Slug)
+    var title: String { name?.nilIfEmpty ?? slug }
     /// Verwalten (Rolle "admin") – impliziert Schreibrecht. Verwaltung selbst nur im Webfrontend.
     var isAdmin: Bool { role == "admin" }
     var canWrite: Bool { role == "write" || role == "admin" }
@@ -345,6 +356,8 @@ struct MeResponse: Decodable {
     /// Anzeigename (z. B. „Anna Muster“), neuere Server
     var displayName: String?
     var tenants: [TenantInfo]
+    /// Einzeln geteilte Fahrzeuge fremder Fahrzeugbücher (neuere Server; fehlt → keine)
+    var sharedVehicles: [SharedVehicle]?
 }
 
 struct ChangesResponse: Decodable {

@@ -49,6 +49,8 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var importURL: URL?
     @State private var localIntegrity: LocalIntegrity?
+    /// Einladung zu einem geteilten Fahrzeug
+    @State private var showInvite = false
 
     struct ServerTestResult {
         var ok: Bool
@@ -76,8 +78,16 @@ struct SettingsView: View {
                 geocodingSection
                 backupSection(store)
                 localIntegritySection(store)
+                Section {
+                    Label(ShareText.localOnly, systemImage: "car.2")
+                        .font(.footnote)
+                        .foregroundStyle(Color.neutralText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("Fahrzeug teilen")
+                }
             } else if settings.auth.isLoggedIn {
-                Section("Konto") {
+                Section {
                     LabeledContent("Angemeldet als", value: settings.auth.userName ?? "–")
                     ForEach(settings.tenants) { t in
                         LabeledContent {
@@ -86,12 +96,31 @@ struct SettingsView: View {
                             Label(t.slug, systemImage: "book.closed")
                         }
                     }
+                    ForEach(settings.sharedTenants) { t in
+                        LabeledContent {
+                            RoleTag(role: t.role)
+                        } label: {
+                            Label(settings.tenantLabel(t), systemImage: "car.2")
+                        }
+                    }
+                    Button {
+                        showInvite = true
+                    } label: {
+                        Label("Einladung scannen", systemImage: "qrcode.viewfinder")
+                    }
                     Button("Abmelden", role: .destructive) { confirmLogout = true }
+                } header: {
+                    Text("Konto")
+                } footer: {
+                    Text("Mit einer Einladung (QR-Code oder Link) erhältst du Zugriff auf ein einzelnes Fahrzeug "
+                         + "eines anderen Fahrzeugbuchs.")
                 }
 
                 if let store = settings.store {
                     sharedSection(store)
-                    catalogSection(store)
+                    if store.hasMasterData {
+                        catalogSection(store)
+                    }
                     tripSection(store)
                     dataSection(store)
                 }
@@ -149,6 +178,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showSwitchLocal) {
             SwitchToLocalView()
+        }
+        .sheet(isPresented: $showInvite) {
+            InviteFlowView(token: nil)
         }
         .sheet(isPresented: $showMigration) {
             if let store = settings.store {
@@ -233,6 +265,23 @@ struct SettingsView: View {
     @ViewBuilder
     private func sharedSection(_ store: TenantStore) -> some View {
         let caps = settings.capabilities
+        if store.isVehicleScoped {
+            Section {
+                LabeledContent("Fahrzeugbuch", value: store.tenant.title)
+                LabeledContent("Deine Rolle") { RoleTag(role: store.tenant.role) }
+            } header: {
+                Text("Geteiltes Fahrzeug")
+            } footer: {
+                Text("Du hast Zugriff auf einzelne Fahrzeuge dieses Fahrzeugbuchs. Stammdaten, Mitglieder, "
+                     + "Monatsabschluss und Jahresbericht verwaltet der Eigentümer.")
+            }
+        } else {
+            memberSection(store, caps: caps)
+        }
+    }
+
+    @ViewBuilder
+    private func memberSection(_ store: TenantStore, caps: ModeCapabilities) -> some View {
         Section {
             LabeledContent("Name", value: store.tenant.slug)
             LabeledContent("Deine Rolle") { RoleTag(role: store.tenant.role) }
@@ -581,15 +630,18 @@ struct SettingsView: View {
                 LabeledContent("Zuletzt synchronisiert",
                                value: last.formatted(date: .abbreviated, time: .shortened))
             }
-            Button {
-                Task { await verify(store) }
-            } label: {
-                HStack {
-                    Label("Integrität prüfen", systemImage: "checkmark.shield")
-                    if verifying { Spacer(); ProgressView() }
+            // Geteiltes Fahrzeug: Integritätsprüfung nur im Fahrzeugbuch des Eigentümers (Server: 403)
+            if settings.capabilities.integrityServer {
+                Button {
+                    Task { await verify(store) }
+                } label: {
+                    HStack {
+                        Label("Integrität prüfen", systemImage: "checkmark.shield")
+                        if verifying { Spacer(); ProgressView() }
+                    }
                 }
+                .disabled(verifying || AppMode.isDemo)
             }
-            .disabled(verifying || AppMode.isDemo)
             if let integrityError {
                 Label(integrityError, systemImage: "exclamationmark.triangle")
                     .font(.footnote)

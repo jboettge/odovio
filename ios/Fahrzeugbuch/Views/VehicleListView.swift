@@ -38,6 +38,8 @@ struct VehicleListView: View {
     /// Servermodus: Mitglieder (für „Gemeinsam mit n Personen“)
     @State private var memberCount: Int?
     @State private var sharedRoute: SharedRoute?
+    /// Einladung zu einem geteilten Fahrzeug scannen/einfügen (Servermodus)
+    @State private var showInvite = false
 
     /// Ändert sich bei jeder lokalen Änderung (Outbox) und jedem Sync (Cursor/Zeitpunkt).
     private var dataKey: String {
@@ -64,17 +66,25 @@ struct VehicleListView: View {
                         Label(ModeText.localTitle, systemImage: "iphone")
                             .textCase(nil)
                             .accessibilityLabel("Betriebsart: \(ModeText.localTitle)")
+                    } else if store.isVehicleScoped {
+                        Label("Geteilt aus «\(store.tenant.title)»"
+                              + (store.canWrite ? "" : " · nur lesen"), systemImage: "car.2")
+                            .textCase(nil)
                     } else if !store.canWrite {
                         Label("Nur Lesezugriff auf «\(store.tenant.slug)»", systemImage: "eye")
                             .textCase(nil)
+                    }
+                } footer: {
+                    if store.isVehicleScoped {
+                        Text("Geteiltes Fahrzeug: Du erfasst eigene Fahrten, Tankvorgänge und Wartungen im Fahrzeugbuch "
+                             + "des Eigentümers. Fahrten anderer Personen siehst du nur mit Zeit und Kilometern.")
                     }
                 }
             }
             .overlay {
                 if store.vehicleList.isEmpty {
                     ContentUnavailableView("Keine Fahrzeuge", systemImage: "car",
-                                           description: Text(store.canWrite ? "Mit + ein Fahrzeug anlegen."
-                                                             : "Nur Lesezugriff auf dieses Fahrzeugbuch."))
+                                           description: Text(emptyText))
                 }
             }
             .navigationTitle("Fahrzeuge")
@@ -94,7 +104,22 @@ struct VehicleListView: View {
                         SharedMenu(route: $sharedRoute)
                         SyncStatusButton()
                     }
-                    if store.canWrite {
+                    if !store.isLocal {
+                        // «+»: Fahrzeug anlegen bzw. Einladung zu einem geteilten Fahrzeug annehmen
+                        Menu {
+                            if store.canEditVehicles {
+                                Button { form = EditTarget(value: nil) } label: {
+                                    Label("Fahrzeug hinzufügen", systemImage: "car")
+                                }
+                            }
+                            Button { showInvite = true } label: {
+                                Label("Einladung scannen", systemImage: "qrcode.viewfinder")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel(addMenuLabel)
+                    } else if store.canEditVehicles {
                         Button { form = EditTarget(value: nil) } label: { Image(systemName: "plus") }
                             .accessibilityLabel("Fahrzeug hinzufügen")
                     }
@@ -105,6 +130,7 @@ struct VehicleListView: View {
             .sheet(item: $quick) { $0.form }
             .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() } }
             .sheet(item: $sharedRoute) { $0.view }
+            .sheet(isPresented: $showInvite) { InviteFlowView(token: nil) }
             .task(id: store.tenant.slug) { await loadMembers() }
             .stornoDialog($toDelete, title: "Fahrzeug stornieren?") { store.delete($0) }
             .modifier(SyncNoticeModifier())
@@ -131,7 +157,7 @@ struct VehicleListView: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Öffnet das Fahrzeug")
-            if store.canWrite {
+            if store.canWriteVehicle(v.id) {
                 // Kompakt: rundes Symbol + kleine Beschriftung (Tippfläche ≥ 44 pt),
                 // damit Fahrzeugname, Kennzeichen und Hinweise die volle Breite behalten.
                 Button { quick = .fuel(v) } label: {
@@ -155,19 +181,19 @@ struct VehicleListView: View {
             }
         }
         .swipeActions(edge: .leading) {
-            if store.canWrite {
+            if store.canWriteVehicle(v.id) {
                 Button { quick = .fuel(v) } label: { Label("Tanken", systemImage: "fuelpump") }
                     .tint(.green)
             }
         }
         .swipeActions(edge: .trailing) {
-            if store.canWrite {
+            if store.canEditVehicles {   // geteiltes Fahrzeug: nur der Eigentümer ändert das Fahrzeug
                 Button("Stornieren", role: .destructive) { toDelete = v }
                 Button("Bearbeiten") { form = EditTarget(value: v) }.tint(.blue)
             }
         }
         .contextMenu {
-            if store.canWrite {
+            if store.canWriteVehicle(v.id) {
                 Button { quick = .fuel(v) } label: { Label("Tankvorgang", systemImage: "fuelpump") }
                 Button { quick = .trip(v) } label: { Label("Fahrt erfassen", systemImage: "car") }
                 Button { quick = .odometer(v) } label: {
@@ -220,7 +246,17 @@ struct VehicleListView: View {
 
     /// Ein Blatt dieser Ansicht ist offen – ein weiteres liesse sich nicht präsentieren.
     private var isPresentingSheet: Bool {
-        form != nil || quick != nil || showSettings || sharedRoute != nil
+        form != nil || quick != nil || showSettings || sharedRoute != nil || showInvite
+    }
+
+    private var addMenuLabel: String {
+        store.canEditVehicles ? "Fahrzeug hinzufügen oder Einladung scannen" : "Einladung scannen"
+    }
+
+    private var emptyText: String {
+        if store.canEditVehicles { return "Mit + ein Fahrzeug anlegen." }
+        if store.isVehicleScoped { return "Die Freigabe enthält derzeit kein Fahrzeug." }
+        return "Nur Lesezugriff auf dieses Fahrzeugbuch."
     }
 
     /// Route (Quick Action, CarPlay, Mitteilung) öffnen. Ist schon ein Blatt offen, bleibt sie bestehen und wird
@@ -283,30 +319,45 @@ private struct VehicleRow: View {
     }
 }
 
-/// Wechsel des Fahrzeugbuchs (technisch: Mandant) als beschriftetes Menü (nur bei mehreren).
+/// Wechsel des Fahrzeugbuchs (technisch: Mandant) als beschriftetes Menü (nur bei mehreren). Geteilte Fahrzeuge
+/// fremder Fahrzeugbücher erscheinen als eigener Bereich «Geteilt: <Fahrzeug> (<Fahrzeugbuch>)».
 struct TenantMenu: View {
     @Environment(AppSettings.self) private var settings
     @Environment(TenantStore.self) private var store
 
+    private var currentTitle: String {
+        guard store.isVehicleScoped else { return store.tenant.slug }
+        let names = settings.sharedVehicles.filter { $0.tenant == store.tenant.slug }.map(\.displayVehicle)
+        return "Geteilt: " + (names.isEmpty ? store.tenant.title : names.joined(separator: ", "))
+    }
+
     var body: some View {
-        if settings.tenants.count > 1 {
+        let shared = settings.sharedTenants
+        if settings.tenants.count + shared.count > 1 {
             Menu {
                 Picker("Fahrzeugbuch", selection: Binding(
                     get: { store.tenant.slug },
                     set: { slug in
-                        if let t = settings.tenants.first(where: { $0.slug == slug }) { settings.selectTenant(t) }
+                        if let t = settings.allTenants.first(where: { $0.slug == slug }) { settings.selectTenant(t) }
                     })) {
                     ForEach(settings.tenants) { t in
                         Label(t.slug, systemImage: t.canWrite ? "pencil" : "eye").tag(t.slug)
                     }
+                    if !shared.isEmpty {
+                        Section("Geteilte Fahrzeuge") {
+                            ForEach(shared) { t in
+                                Label(settings.tenantLabel(t), systemImage: "car.2").tag(t.slug)
+                            }
+                        }
+                    }
                 }
             } label: {
                 HStack(spacing: 3) {
-                    Text(store.tenant.slug).font(.subheadline.weight(.semibold))
+                    Text(currentTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold))
                 }
             }
-            .accessibilityLabel("Fahrzeugbuch: \(store.tenant.slug), wechseln")
+            .accessibilityLabel("Fahrzeugbuch: \(currentTitle), wechseln")
         }
     }
 }

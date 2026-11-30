@@ -80,6 +80,10 @@ final class TenantStore {
     @ObservationIgnored private var tripCache = TripCache()
     @ObservationIgnored private var statsCache: [Vehicle: VehicleStats] = [:]
     @ObservationIgnored private var statsDay: Date?
+    /// Nächster Abgleich holt alles ab 0 (geänderter Fahrzeug-Scope einer Freigabe)
+    @ObservationIgnored private var fullPullRequested = false
+    /// `sub` des angemeldeten Benutzers beim Öffnen (eigene Fahrten im Fahrzeug-Scope)
+    @ObservationIgnored let ownSub: String?
 
     /// Server: Op-Begründung mindestens 10, höchstens 300 Zeichen
     static let minReasonLength = 10
@@ -92,6 +96,31 @@ final class TenantStore {
     static let persistDelay: UInt64 = 300_000_000
 
     var canWrite: Bool { tenant.canWrite }
+
+    // MARK: Fahrzeug-Scope (geteilte Fahrzeuge, docs/FAHRZEUG-TEILEN.md)
+
+    /// Nur freigegebene Fahrzeuge eines fremden Fahrzeugbuchs (keine Mitgliedschaft)
+    var isVehicleScoped: Bool { tenant.isVehicleScoped }
+    /// Fahrzeuge anlegen, ändern, stornieren (nicht im Fahrzeug-Scope)
+    var canEditVehicles: Bool { canWrite && !isVehicleScoped }
+    /// Stammdaten (Orte, Kunden, Regeln, Materialstamm, Steuerparameter) – im Fahrzeug-Scope nicht vorhanden
+    var hasMasterData: Bool { !isVehicleScoped }
+
+    /// Fahrt einer anderen Person im Fahrzeug-Scope: vom Server maskiert, weder änderbar noch stornierbar.
+    func isForeign(_ t: Trip) -> Bool {
+        VehicleScope.isForeignTrip(driverSub: t.driverSub, mySub: ownSub, scoped: isVehicleScoped)
+    }
+
+    /// Schreibrecht für ein Fahrzeug (Fahrzeug-Scope mit gemischten Rollen: Lese-Fahrzeuge gesperrt).
+    func canWriteVehicle(_ vehicleId: String) -> Bool {
+        canWrite && !(tenant.readOnlyVehicles?.contains(vehicleId) ?? false)
+    }
+
+    /// Fahrt ändern/stornieren erlaubt (Rolle; im Fahrzeug-Scope nur eigene Fahrten).
+    func canEdit(_ t: Trip) -> Bool { canWriteVehicle(t.vehicleId) && !isForeign(t) }
+
+    /// Nächster Abgleich vollständig (ab Cursor 0), z. B. nach einer geänderten Freigabe.
+    func requestFullPull() { fullPullRequested = true }
 
     /// Lokalmodus (ohne Server)
     var isLocal: Bool { mode == .local }
@@ -107,6 +136,7 @@ final class TenantStore {
         self.tenant = tenant
         self.mode = mode
         self.apiProvider = api
+        self.ownSub = mode == .local ? nil : UserDefaults.standard.string(forKey: "dataOwnerSub")
         let dir = directory ?? (mode == .local ? Self.localDirectory() : Self.directory())
         self.fileURL = dir.appending(path: "\(tenant.slug).json")
         let gate: StorageGate = mode == .local ? .local : .shared
@@ -303,7 +333,8 @@ final class TenantStore {
     func reviewTrips(for vehicleId: String) -> [Trip] {
         _ = trips
         if let cached = tripCache.review[vehicleId] { return cached }
-        let list = chain(for: vehicleId).filter(\.needsReview)
+        // Fremde Fahrten (Fahrzeug-Scope) bestätigt nur ihr Fahrer
+        let list = chain(for: vehicleId).filter { $0.needsReview && !isForeign($0) }
         tripCache.review[vehicleId] = list
         return list
     }
@@ -1118,7 +1149,8 @@ final class TenantStore {
             rerunRequested = false
             do {
                 let needsFullPull = try await push()
-                try await pull(full: needsFullPull)
+                try await pull(full: needsFullPull || fullPullRequested)
+                fullPullRequested = false
                 await uploadPendingBlobs()
                 syncError = nil
                 lastSync = Date()
@@ -2025,6 +2057,15 @@ enum StoreFiles {
         queue.sync {
             StorageGate.shared.bump()
             try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// Mandantendatei eines Fahrzeugbuchs entfernen (entzogene Freigabe), nach bereits eingereihten Schreibvorgängen.
+    static func removeTenantFile(slug: String) {
+        guard !slug.isEmpty, !slug.contains("/"), slug != "." && slug != ".." else { return }
+        let url = defaultDirectory.appending(path: "\(slug).json")
+        queue.async {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

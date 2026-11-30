@@ -52,11 +52,21 @@ struct FahrzeugbuchApp: App {
                 } message: { server in
                     Text(serverChangeText(server))
                 }
+                // Einladung zu einem geteilten Fahrzeug (fahrzeugbuch://einladung/<token>), sobald angemeldet
+                .sheet(isPresented: Binding(
+                    get: { settings.pendingInvite != nil && !settings.isLocal && settings.auth.isLoggedIn },
+                    set: { if !$0 { settings.pendingInvite = nil } })) {
+                    InviteFlowView(token: settings.pendingInvite)
+                        .environment(settings)
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 settings.finishFirstUnlock()   // falls die Mitteilung zur Entsperrung verpasst wurde (Q6)
-                Task { await settings.store?.sync() }
+                Task {
+                    await settings.store?.sync()
+                    await settings.refreshTenantsIfStale()   // neue bzw. entzogene Fahrzeugfreigaben
+                }
             }
         }
     }
@@ -95,6 +105,11 @@ extension FahrzeugbuchApp {
     }
 
     private func handleOpenURL(_ url: URL) {
+        // Einladung zu einem geteilten Fahrzeug: fahrzeugbuch://einladung/<token> (vor dem Einrichtungslink prüfen)
+        if InviteLink.isAppInviteLink(url) {
+            handleInvite(url)
+            return
+        }
         guard ServerLink.isSetupLink(url) else { return }
         switch ServerLink.setupDecision(link: url, mode: settings.mode, currentServer: settings.serverURL) {
         case .invalid:
@@ -114,11 +129,31 @@ extension FahrzeugbuchApp {
             pendingServer = server
         }
     }
+
+    /// Einladungslink: Vorschau/Annehmen, sobald angemeldet (bis dahin gemerkt). Lokalmodus: nur Hinweis.
+    private func handleInvite(_ url: URL) {
+        guard let token = InviteLink.token(fromURL: url) else {
+            settings.loginNotice = "Der Einladungslink ist unvollständig."
+            return
+        }
+        if settings.isLocal {
+            settings.loginNotice = ShareText.localOnly + " Die App läuft «Nur auf diesem iPhone» – die Einladung "
+                + "lässt sich hier nicht annehmen."
+            return
+        }
+        if settings.mode == nil || !settings.isConfigured {
+            settings.loginNotice = "Richte zuerst den Server ein und melde dich an – danach wird die Einladung "
+                + "angezeigt."
+        }
+        settings.pendingInvite = token
+    }
 }
 
 struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @State private var ui = ModeUIState.shared
+    /// «Kein Fahrzeugbuch»: Einladung zu einem geteilten Fahrzeug annehmen
+    @State private var showInvite = false
 
     var body: some View {
         Group {
@@ -182,10 +217,14 @@ struct RootView: View {
                     Label("Kein Fahrzeugbuch", systemImage: "person.2.slash")
                 } description: {
                     Text(settings.tenantError ?? "Dein Konto hat noch keinen Zugriff auf ein Fahrzeugbuch. "
-                         + "Bitte den Betreiber um Freigabe bitten (technisch: Gruppe /fahrzeugbuch/<name>).")
+                         + "Bitte den Betreiber um Freigabe bitten (technisch: Gruppe /fahrzeugbuch/<name>) – "
+                         + "oder eine Einladung zu einem geteilten Fahrzeug scannen.")
                 } actions: {
+                    Button("Einladung scannen") { showInvite = true }
+                        .buttonStyle(.borderedProminent)
                     Button("Erneut versuchen") { Task { await settings.loadTenants() } }
                 }
+                .sheet(isPresented: $showInvite) { InviteFlowView(token: nil) }
                 .toolbar {
                     NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Einstellungen")

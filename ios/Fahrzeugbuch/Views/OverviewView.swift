@@ -11,7 +11,7 @@ struct OverviewView: View {
         let reviewCount = store.reviewTrips(for: vehicle.id).count
         let gaps = store.gaps(for: vehicle.id, month: nil)
         List {
-            if store.canWrite {
+            if store.canWriteVehicle(vehicle.id) {
                 Section {
                     HStack(spacing: 10) {
                         quickButton("Tanken", "fuelpump.fill", .successText) { quick = .fuel(vehicle) }

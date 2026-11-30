@@ -487,9 +487,11 @@ extension Trip {
 }
 
 extension TenantStore {
-    /// Strecke für die Anzeige; maskierte Privatfahrten erscheinen als „Privatfahrt“.
+    /// Strecke für die Anzeige; maskierte Privatfahrten erscheinen als „Privatfahrt“, fremde Fahrten eines
+    /// geteilten Fahrzeugs als „Fahrt von <Name>“ (ohne Ziel/Zweck).
     func routeLabel(_ t: Trip) -> String {
-        t.isMaskedPrivate ? "Privatfahrt" : routeText(t)
+        if isForeign(t) { return VehicleScope.foreignTripTitle(driverName: t.driverName) }
+        return t.isMaskedPrivate ? "Privatfahrt" : routeText(t)
     }
 
     /// Kundenname: Stammdaten, sonst vom Server mitgelieferter Name.

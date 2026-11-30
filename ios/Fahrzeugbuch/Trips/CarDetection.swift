@@ -54,7 +54,8 @@ struct CarDevice: Codable, Hashable, Identifiable {
     /// `AVAudioSessionPortDescription.uid` beim Lernen
     var uid: String
     var name: String
-    /// Fahrzeug für die Automatik; `nil` = Standardfahrzeug
+    /// Fahrzeug für die Automatik; `nil` = Standardfahrzeug. Text einer `VehicleRef`: Fahrzeug-ID des geöffneten
+    /// Fahrzeugbuchs oder «<mandant>/<fahrzeug-id>» (geteiltes Fahrzeug eines anderen Fahrzeugbuchs)
     var vehicleId: String?
 
     var id: String { CarRouteMatcher.deviceKey(uid: uid, name: name) }

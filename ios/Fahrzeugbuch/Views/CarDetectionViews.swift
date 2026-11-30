@@ -57,6 +57,7 @@ struct DefaultVehiclePicker: View {
 struct CarDetectionSettingsView: View {
     let store: TenantStore
     @Environment(TripCoordinator.self) private var coordinator
+    @Environment(AppSettings.self) private var settings
     @State private var car = CarConnectionMonitor.shared
     @State private var message: String?
     @State private var routeNames: [String] = []
@@ -154,7 +155,12 @@ struct CarDetectionSettingsView: View {
         }
     }
 
-    private var vehicleChoices: [Vehicle] { store.vehicleList }
+    /// Fahrzeuge des geöffneten Fahrzeugbuchs und geteilte Fahrzeuge anderer Fahrzeugbücher (Referenz mit Mandant:
+    /// die Fahrt landet im Fahrzeugbuch des Eigentümers).
+    private var vehicleChoices: [AutomationVehicleCache.Entry] {
+        let list = settings.automationVehicleChoices()
+        return list.isEmpty ? store.vehicleList.map { AutomationVehicleCache.Entry(id: $0.id, name: $0.name) } : list
+    }
 
     private var shortcutStatus: String {
         guard let link = car.shortcutConnection else { return "nicht verbunden" }
@@ -167,7 +173,7 @@ struct CarDetectionSettingsView: View {
         Section {
             Picker(selection: $car.carPlayVehicleId) {
                 Text("Standardfahrzeug").tag(String?.none)
-                ForEach(vehicleChoices) { v in
+                ForEach(vehicleChoices, id: \.id) { v in
                     Text(v.name).tag(Optional(v.id))
                 }
             } label: {
@@ -192,7 +198,7 @@ struct CarDetectionSettingsView: View {
                     get: { device.vehicleId },
                     set: { car.assign(vehicleId: $0, to: device.id) })) {
                     Text("Standardfahrzeug").tag(String?.none)
-                    ForEach(vehicleChoices) { v in
+                    ForEach(vehicleChoices, id: \.id) { v in
                         Text(v.name).tag(Optional(v.id))
                     }
                 } label: {

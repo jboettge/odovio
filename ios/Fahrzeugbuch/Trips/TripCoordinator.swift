@@ -260,7 +260,8 @@ final class TripCoordinator {
         guard let store = await currentStore(), store.canWrite else { return }
         housekeeping(force: false)
         var llmBudget = 20   // Server/LLM nicht fluten
-        for trip in allTrips(store) where trip.status == "draft" && !trip.deleted {
+        // Fremde Fahrten eines geteilten Fahrzeugs (maskiert) nie anfassen
+        for trip in allTrips(store) where trip.status == "draft" && !trip.deleted && !store.isForeign(trip) {
             if let d = TripTime.parse(trip.startAt),
                store.isMonthClosed(vehicleId: trip.vehicleId, month: LogbookRules.month(d)) { continue }
             guard let s = await suggestion(for: trip, store: store, endPoint: tracks.meta(tripId: trip.id)?.end,
@@ -404,9 +405,12 @@ final class TripCoordinator {
     /// Aktion „Geschäftlich“/„Privat“ aus der Mitteilung einer erkannten Fahrt: bestätigt mit der Kategorie
     /// (Zweck/Kunde aus dem Vorschlag, falls er dieselbe Kategorie hat); sonst Review öffnen.
     func classifyFromNotification(tripId: String, tenant: String?, as category: TripCategory) async {
-        guard let store = await currentStore(), store.canWrite,
+        // Fahrt eines anderen geöffneten Fahrzeugbuchs (z. B. geteiltes Fahrzeug): dort bestätigen
+        var target = await currentStore()
+        if let tenant, let current = target, current.tenant.slug != tenant { target = await resolveStore(tenant) }
+        guard let store = target, store.canWrite,
               tenant == nil || store.tenant.slug == tenant,
-              let trip = store.trip(id: tripId), !trip.deleted, !trip.isLocked else {
+              let trip = store.trip(id: tripId), !trip.deleted, !trip.isLocked, !store.isForeign(trip) else {
             AppRouter.shared.pending = .review(vehicleId: nil)
             return
         }
@@ -511,15 +515,17 @@ final class TripCoordinator {
             return ActionOutcome(ok: false, short: "Fahrt läuft bereits", detail: "Es läuft bereits eine Fahrt.",
                                  notify: false)
         }
-        guard let store = await currentStore() else {
+        guard let current = await currentStore() else {
             return ActionOutcome(ok: false, short: "Nicht angemeldet",
                                  detail: "Kein Fahrzeugbuch verfügbar – bitte in der odovio-App anmelden.", notify: true)
         }
-        guard let vehicle = automationVehicle(forStart: store, preferredId: preferredVehicleId) else {
+        // «Fahrzeug für CarPlay» kann ein geteiltes Fahrzeug eines anderen Fahrzeugbuchs sein
+        let target = await automationTarget(current, preferred: preferredVehicleId)
+        guard let vehicle = automationVehicle(forStart: target.store, preferredId: target.preferredId) else {
             return ActionOutcome(ok: false, short: "Kein Standardfahrzeug", detail: DefaultVehicleChoice.missingText,
                                  notify: true)
         }
-        await startRecording(vehicle: vehicle, privateMode: privateMode, source: "manual")
+        await startRecording(vehicle: vehicle, privateMode: privateMode, source: "manual", in: target.store)
         if isRecording {
             let text = privateMode ? "Privatfahrt mit \(vehicle.name) gestartet." : "Fahrt mit \(vehicle.name) gestartet."
             return ActionOutcome(ok: true, short: privateMode ? "Privatfahrt gestartet" : "Fahrt gestartet",
@@ -558,7 +564,10 @@ final class TripCoordinator {
 
     // MARK: Aufzeichnung
 
-    private func startRecording(vehicle: Vehicle, privateMode: Bool, source: String) async {
+    /// - Parameter explicitStore: Fahrzeugbuch der Fahrt (geteiltes Fahrzeug eines anderen Fahrzeugbuchs);
+    ///   `nil` = geöffnetes Fahrzeugbuch.
+    private func startRecording(vehicle: Vehicle, privateMode: Bool, source: String,
+                                in explicitStore: TenantStore? = nil) async {
         lastError = nil
         #if DEBUG
         if Demo.isActive {
@@ -567,12 +576,18 @@ final class TripCoordinator {
         }
         #endif
         guard !isRecording else { return }
-        guard let store = await currentStore() else {
+        var resolved = explicitStore
+        if resolved == nil { resolved = await currentStore() }
+        guard let store = resolved else {
             lastError = "Kein Mandant geladen."
             return
         }
         guard store.canWrite else {
             lastError = "Keine Schreibberechtigung für diesen Mandanten."
+            return
+        }
+        guard store.canWriteVehicle(vehicle.id) else {
+            lastError = "Nur Lesezugriff auf das Fahrzeug «\(vehicle.name)»."
             return
         }
         guard store.vehicle(id: vehicle.id) != nil || isCachedAutomationVehicle(vehicle.id, store: store) else {
@@ -844,27 +859,31 @@ final class TripCoordinator {
             startStandby(reason: "warte auf Verbindung zum Auto")
             return
         }
-        guard let store = await currentStore() else {
+        guard let current = await currentStore() else {
             log.add("Kein Start: kein Fahrzeugbuch geöffnet (nicht angemeldet oder Mandant nicht geladen)")
             return
         }
+        if !current.isPersistenceBlocked { saveAutomationVehicles(current) }
+        // Zugeordnetes Fahrzeug kann ein geteiltes Fahrzeug eines anderen Fahrzeugbuchs sein (Fahrt dort)
+        let target = await automationTarget(current, preferred: connection?.vehicleId)
+        let store = target.store
         guard store.canWrite else {
             log.add("Kein Start: keine Schreibberechtigung im Fahrzeugbuch «\(store.tenant.slug)»")
             return
         }
-        if !store.isPersistenceBlocked { saveAutomationVehicles(store) }
-        guard let vehicle = automationVehicle(forStart: store, preferredId: connection?.vehicleId) else {
+        guard let vehicle = automationVehicle(forStart: store, preferredId: target.preferredId) else {
             lastError = "Automatik: " + DefaultVehicleChoice.missingText
-            log.add("Kein Start: kein Fahrzeug bestimmbar (" + vehicleDiagnosis(store, preferredId: connection?.vehicleId)
+            log.add("Kein Start: kein Fahrzeug bestimmbar (" + vehicleDiagnosis(store, preferredId: target.preferredId)
                     + ")")
             await warnMissingVehicle()
             return
         }
         let via = connection.map { " über \($0.name)" } ?? ""
         let cached = store.vehicle(id: vehicle.id) == nil ? " (Fahrzeugbuch gesperrt, Fahrzeug aus Zwischenspeicher)" : ""
-        await startRecording(vehicle: vehicle, privateMode: autoPrivateMode, source: "auto")
+        let other = store === current ? "" : " im Fahrzeugbuch «\(store.tenant.title)»"
+        await startRecording(vehicle: vehicle, privateMode: autoPrivateMode, source: "auto", in: store)
         if isRecording && recordingSource == "auto" {
-            log.add("Fahrt gestartet: «\(vehicle.name)»\(via)\(cached)")
+            log.add("Fahrt gestartet: «\(vehicle.name)»\(other)\(via)\(cached)")
         } else if !isRecording {
             log.add("Kein Start: " + (lastError ?? "Aufzeichnung nicht gestartet"))
         }
@@ -1032,28 +1051,59 @@ final class TripCoordinator {
     }
 
     /// Fahrzeuge für die Auswahl im Kurzbefehl «Auto verbunden».
+    /// Geteilte Fahrzeuge anderer Fahrzeugbücher tragen eine Referenz mit Mandant (`VehicleRef`).
     func intentVehicles() async -> [AutomationVehicleCache.Entry] {
-        if let store = await currentStore(), !store.vehicleList.isEmpty {
-            return store.vehicleList.map { AutomationVehicleCache.Entry(id: $0.id, name: $0.name) }
+        let store = await currentStore()
+        var list: [AutomationVehicleCache.Entry] = []
+        if let store, !store.isVehicleScoped, !store.vehicleList.isEmpty {
+            list = store.vehicleList.map { AutomationVehicleCache.Entry(id: $0.id, name: $0.name) }
+        } else if store == nil || store?.isVehicleScoped == false {
+            list = cachedAutomationVehicles()?.vehicles ?? []
         }
-        return cachedAutomationVehicles()?.vehicles ?? []
+        let shared = (settings?.automationVehicleChoices() ?? []).filter { VehicleRef($0.id)?.tenant != nil }
+        return list + shared
     }
 
     // MARK: Fahrzeug der Automatik
 
-    /// Wie `automationVehicle`, bei gesperrtem Fahrzeugbuch (keine Fahrzeuge lesbar) aus dem Zwischenspeicher.
+    /// Fahrzeugbuch und Fahrzeug-ID einer Zuordnung (Gerät, «Fahrzeug für CarPlay», Kurzbefehl). Eine Referenz mit
+    /// Mandant (geteiltes Fahrzeug) öffnet dessen Fahrzeugbuch im Hintergrund – die Fahrt gehört dorthin.
+    private func automationTarget(_ current: TenantStore, preferred raw: String?) async
+        -> (store: TenantStore, preferredId: String?) {
+        guard let ref = VehicleRef(raw) else { return (current, nil) }
+        guard let tenant = ref.tenant, ref.isOtherTenant(than: current.tenant.slug) else {
+            return (current, ref.vehicleId)
+        }
+        if let other = await resolveStore(tenant) { return (other, ref.vehicleId) }
+        DetectionLog.shared.add("Zugeordnetes Fahrzeug im Fahrzeugbuch «\(tenant)» nicht verfügbar (Freigabe entzogen "
+                                + "oder nicht angemeldet) – es gilt das Standardfahrzeug")
+        return (current, nil)
+    }
+
+    /// Wie `automationVehicle`, bei gesperrtem Fahrzeugbuch (keine Fahrzeuge lesbar) aus dem Zwischenspeicher bzw.
+    /// – für ein geteiltes Fahrzeug – aus der Liste der Freigaben (`/api/me`).
     private func automationVehicle(forStart store: TenantStore, preferredId: String?) -> Vehicle? {
         if let vehicle = automationVehicle(store, preferredId: preferredId) { return vehicle }
-        guard store.isPersistenceBlocked, store.vehicleList.isEmpty,
-              let cache = cachedAutomationVehicles(), cache.tenant == store.tenant.slug,
-              let entry = cache.choose(preferredId: preferredId) else { return nil }
-        return Vehicle(id: entry.id, name: entry.name)
+        guard store.vehicleList.isEmpty else { return nil }
+        if store.isPersistenceBlocked, let cache = cachedAutomationVehicles(), cache.tenant == store.tenant.slug,
+           let entry = cache.choose(preferredId: preferredId) {
+            return Vehicle(id: entry.id, name: entry.name)
+        }
+        // Geteiltes Fahrzeug, dessen Fahrzeugbuch gesperrt bzw. noch nie abgeglichen ist
+        if let preferredId, let shared = settings?.sharedVehicle(tenant: store.tenant.slug, vehicleId: preferredId),
+           shared.canWrite {
+            return Vehicle(id: shared.vehicleId, name: shared.displayVehicle)
+        }
+        return nil
     }
 
     private func isCachedAutomationVehicle(_ id: String, store: TenantStore) -> Bool {
-        guard store.isPersistenceBlocked, let cache = cachedAutomationVehicles(),
-              cache.tenant == store.tenant.slug else { return false }
-        return cache.vehicles.contains { $0.id == id }
+        guard store.vehicleList.isEmpty else { return false }
+        if store.isPersistenceBlocked, let cache = cachedAutomationVehicles(), cache.tenant == store.tenant.slug,
+           cache.vehicles.contains(where: { $0.id == id }) {
+            return true
+        }
+        return settings?.sharedVehicle(tenant: store.tenant.slug, vehicleId: id)?.canWrite == true
     }
 
     private func cachedAutomationVehicles() -> AutomationVehicleCache? {
@@ -1152,7 +1202,11 @@ final class TripCoordinator {
     /// entfernt werden (Q7).
     private func monitoredPlaces() -> [MonitoredPlace] {
         let defaults = UserDefaults.standard
-        guard let store = settings?.store, !store.isPersistenceBlocked else {
+        // Geteiltes Fahrzeug (Fahrzeug-Scope) hat keine Orte: die bisherigen Weck-Regionen behalten
+        guard let store = settings?.store, !store.isPersistenceBlocked, !store.isVehicleScoped else {
+            if let store = settings?.store, store.isVehicleScoped, !store.isPersistenceBlocked {
+                saveAutomationVehicles(store)
+            }
             return defaults.data(forKey: Keys.monitoredPlaces)
                 .flatMap { try? JSONDecoder().decode([MonitoredPlace].self, from: $0) } ?? []
         }
@@ -1304,7 +1358,7 @@ final class TripCoordinator {
             refreshReminders()
             return trip
         }
-        if settings.auth.isLoggedIn && settings.tenants.contains(where: { $0.slug == a.tenant }) {
+        if settings.auth.isLoggedIn && settings.allTenants.contains(where: { $0.slug == a.tenant }) {
             // Mandant gerade nicht geöffnet → beim nächsten Öffnen übernehmen
             tracks.addPending(trip, tenant: a.tenant)
             tracks.save(track, tripId: trip.id, tenant: a.tenant, vehicleId: a.vehicleId,
@@ -1402,10 +1456,22 @@ final class TripCoordinator {
         return settings.store
     }
 
+    /// Mandant `slug`: der geöffnete, sonst – ohne die Anzeige zu wechseln – im Hintergrund geöffnet (Fahrt eines
+    /// geteilten Fahrzeugs im Fahrzeugbuch des Eigentümers, Mandantenwechsel während der Fahrt).
     private func resolveStore(_ slug: String) async -> TenantStore? {
         if let s = settings?.store, s.tenant.slug == slug { return s }
         if settings?.store == nil, let s = await currentStore(), s.tenant.slug == slug { return s }
-        return nil
+        guard let s = settings?.backgroundStore(for: slug) else { return nil }
+        adoptPendingTrips(into: s)
+        return s
+    }
+
+    /// Früher zurückgestellte Fahrten dieses Mandanten übernehmen (Mandant war nicht geöffnet).
+    private func adoptPendingTrips(into store: TenantStore) {
+        guard store.canWrite, !store.isPersistenceBlocked else { return }
+        for trip in tracks.takePending(tenant: store.tenant.slug) where store.trip(id: trip.id) == nil {
+            store.save(trip, reason: store.requiresReason(for: trip) ? Self.lateEntryReason : nil)
+        }
     }
 
     /// Fahrzeug für Automatik/Siri/CarPlay (Q3): Zuordnung der Auto-Erkennung, sonst ausdrücklich gewähltes

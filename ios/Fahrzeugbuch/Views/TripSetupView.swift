@@ -348,6 +348,11 @@ struct TripSetupView: View {
         states[.home] = homeReady ? .done : .open
         texts[.home] = homeReady ? "Wohnort ist auf diesem Gerät hinterlegt"
             : "Noch kein Wohnort mit Koordinaten auf diesem Gerät"
+        if settings.store?.isVehicleScoped == true {
+            // Geteiltes Fahrzeug: Orte gehören zum Fahrzeugbuch des Eigentümers (Start/Ziel nur als Gemeinde)
+            states[.home] = .unavailable
+            texts[.home] = "Beim geteilten Fahrzeug nicht verfügbar – Start und Ziel nur als Gemeinde"
+        }
     }
 
     /// Fehlt etwas für die automatische Erkennung (Standort «Immer», Bewegung)?

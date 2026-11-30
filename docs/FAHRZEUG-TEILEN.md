@@ -2,7 +2,7 @@
 
 Stand 30.11.2026 – Vertrag für Server, Web und iOS. **Status: Server umgesetzt** (Migration 0006, `app/shares.py`,
 Tests `server/tests/test_vehicle_share.py`; Präzisierungen unten unter «Umsetzung Server»), **Web umgesetzt**
-(inkl. Mock, `web/README.md`); iOS offen.
+(inkl. Mock, `web/README.md`), **iOS umgesetzt** (Details/Gerätetests: `docs/TESTFLIGHT.md` › «Fahrzeug teilen»).
 Entscheide des Nutzers:
 
 1. **Geteilt wird ein einzelnes Fahrzeug** – auch mit Nutzern, die nicht Mitglied des Fahrzeugbuchs sind.

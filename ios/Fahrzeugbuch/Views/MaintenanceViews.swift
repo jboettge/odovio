@@ -903,7 +903,7 @@ private struct MaterialEditView: View {
     @ViewBuilder
     private var catalogOptionsSection: some View {
         if !isLinked {
-            if store.canWrite {
+            if store.canWrite && store.hasMasterData {   // geteiltes Fahrzeug: kein Materialstamm
                 Section {
                     Toggle("In Materialstamm speichern", isOn: $saveToCatalog)
                     if saveToCatalog {
@@ -974,7 +974,7 @@ private struct MaterialEditView: View {
         if isLinked {
             d.pendingArticle = nil
             if !canUpdatePrice { d.updateCatalogPrice = false }
-        } else if saveToCatalog && store.canWrite {
+        } else if saveToCatalog && store.canWrite && store.hasMasterData {
             // Artikel vormerken; angelegt wird er erst beim Sichern der Wartung
             var article = d.pendingArticle ?? MaterialArticle(name: d.name)
             article.name = d.name

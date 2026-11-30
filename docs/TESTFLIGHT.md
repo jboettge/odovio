@@ -137,6 +137,35 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   Weiter: CarPlay kabelgebunden/kabellos (`.carAudio`), Tankstopp < 2 min und > 2 min, App im Vordergrund und
   Bluetooth verbindet erst nach dem Losfahren.
 
+## Fahrzeug teilen (Servermodus, docs/FAHRZEUG-TEILEN.md)
+
+- **Teilen (Verwalter):** Fahrzeug › Menü (Teilen-Symbol) › «Teilen …»: Rolle («Bearbeiten»/«Nur lesen»),
+  Gültigkeit 1–7 Tage → QR-Code (lokal per Core Image) + «Link teilen»/«Link kopieren». Darunter offene
+  Einladungen (widerrufen) und Freigaben (entziehen). Der Token ist nur direkt nach dem Erstellen sichtbar.
+- **Annehmen:** Fahrzeugliste «+» › «Einladung scannen» (bzw. Einstellungen › Konto, oder «Kein Fahrzeugbuch»):
+  QR-Code live (VisionKit) oder aus Foto, https-Link einfügen; App-Link `fahrzeugbuch://einladung/<token>` öffnet
+  die Vorschau direkt (nach der Anmeldung). Vorschau → «Annehmen» → «Fahrzeug anzeigen». Lokalmodus: nur Hinweis
+  «nur mit Server». Die iPhone-Kamera-App öffnet den QR-Code als Web-Seite (keine Universal Links eingerichtet).
+- **Anzeige:** Fahrzeugbuch-Wechsel (oben links) mit Bereich «Geteilte Fahrzeuge» – «Geteilt: <Fahrzeug>
+  (<Fahrzeugbuch>)». Technisch ein eigener Mandanten-Store mit Fahrzeug-Scope: ohne Stammdaten, Mitglieder,
+  Aktivität, Integritätsprüfung, Monatsabschluss und Jahresbericht; Fahrzeug selbst nicht änderbar. Fremde
+  Fahrten «Fahrt von <Name>» nur mit Zeit/km, nicht bearbeit- oder stornierbar, nicht in «Fahrten bestätigen».
+  Neue/entzogene Freigaben lädt die App beim Aktivieren (höchstens alle 10 min) bzw. per «Erneut versuchen».
+  Mehrere Fahrzeuge desselben Fahrzeugbuchs mit unterschiedlichen Rollen: ein Store (Rolle «write»), Erfassen,
+  Aufzeichnen und Tanken für Lese-Fahrzeuge gesperrt (Server prüft zusätzlich je Fahrzeug).
+- **Automatik/CarPlay/Bluetooth:** Einstellungen › Fahrtenbuch › Auto erkennen über – geteilte Fahrzeuge mit
+  Schreibrecht stehen in den Fahrzeuglisten von «Fahrzeug für CarPlay» und der gelernten Geräte (gespeichert als
+  `<mandant>/<fahrzeug-id>`); ebenso im Kurzbefehl «Auto verbunden». Die Fahrt landet im Fahrzeugbuch des
+  Eigentümers (im Hintergrund geöffnet, `driver_sub` = ich), auch wenn gerade ein anderes Fahrzeugbuch angezeigt
+  wird. Gesperrtes iPhone: Name aus der zwischengespeicherten Freigabeliste. Bisherige Zuordnungen (blosse ID)
+  gelten wie bisher für das geöffnete Fahrzeugbuch.
+- **Gerätetest:** (1) Verwalter erstellt Einladung «Bearbeiten», zweites Konto scannt → Fahrzeug erscheint unter
+  «Geteilte Fahrzeuge»; Fahrt erfassen → beim Verwalter vollständig, beim Gast fremde Fahrten nur km/Zeit.
+  (2) Bluetooth-Gerät dem geteilten Fahrzeug zuordnen, eigenes Fahrzeugbuch anzeigen, Fahrt fahren →
+  Erkennungsprotokoll «Fahrt gestartet: «…» im Fahrzeugbuch «…»», Fahrt beim Eigentümer. (3) Freigabe entziehen
+  → nach Aktivieren der App verschwindet das Fahrzeug. (4) Einladung widerrufen/abgelaufen → «ungültig, abgelaufen,
+  bereits verwendet oder widerrufen». (5) Mitglied scannt Einladung → Hinweis «bereits Mitglied».
+
 ## Environment `testflight` und Tag-Schutz (in GitHub einzurichten)
 
 Optional, empfohlen. **Keine neuen Zertifikate oder Schlüssel nötig** – auch nicht, weil das Repo öffentlich ist:
