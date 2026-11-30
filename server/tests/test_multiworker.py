@@ -82,8 +82,11 @@ def server():
     issuer.stop()
 
 
-def _route_counts(base: str, route: str, status: str = "200") -> dict[str, int]:
+def _route_counts(base: str, route: str, status: str = "200") -> dict[str, int] | None:
+    """Zählstand je Worker; `None`, wenn /metrics gerade nicht antwortet (z. B. 429 bei dichtem Abfragen)."""
     r = _get(f"{base}/metrics", "198.18.0.1", headers={"Authorization": f"Bearer {METRICS_TOKEN}"})
+    if r.status_code != 200:
+        return None
     out: dict[str, int] = {}
     for line in r.text.splitlines():
         if line.startswith("fzb_http_requests_total{") and f'route="{route}"' in line \
@@ -95,12 +98,17 @@ def _route_counts(base: str, route: str, status: str = "200") -> dict[str, int]:
 
 def _settled_counts(base: str, route: str, expected_total: int) -> dict[str, int]:
     """Zählstand je Worker, sobald die Schnappschüsse (METRICS_PUSH_S) `expected_total` erreichen (max. 10 s)."""
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 15
+    last: dict[str, int] = {}
     while True:
         counts = _route_counts(base, route)
-        if sum(counts.values()) >= expected_total or time.monotonic() > deadline:
-            return counts
-        time.sleep(0.2)
+        if counts is not None:
+            last = counts
+            if sum(counts.values()) >= expected_total:
+                return counts
+        if time.monotonic() > deadline:
+            return last
+        time.sleep(0.5)   # nicht zu dicht abfragen (eigene Rate-Limits auf /metrics)
 
 
 def test_rate_limit_across_workers(server):
