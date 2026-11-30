@@ -44,9 +44,10 @@ Im Fahrzeug-Scope gilt:
   fehlen einfach).
 - **Fremde Fahrten** (`driver_sub != user.sub`) maskiert: nur `id`, `vehicle_id`, `start_at`, `end_at`,
   `km_start`, `km_end`, `distance_gps`, `distance_route`, `status`, `category`, `private_mode`, `driver_name`,
-  `km_estimated`, `deleted`, Metadaten, dazu `driver_sub` (eigen/fremd unterscheidbar) und `source` (im Client
-  nicht optional); `purpose`, `customer_*`, `*_label`, `*_place_id`, `note`, `suggestion_*`, `track_hash`,
-  `split_of` → `null` (Positivliste: alle übrigen Felder `null`). Eigene Fahrten ungekürzt.
+  `km_estimated`, `deleted`, Metadaten; `purpose`, `customer_*`, `*_label`, `*_place_id`, `note`, `suggestion_*`,
+  `track_hash`, `split_of` → `null` (in Revisionsdaten zusätzlich `storno_reason`, `correction_reason`). Übrige
+  Felder (u. a. `driver_sub`, `source`) bleiben; eigene Fahrten tragen `driver_sub` = eigener sub. Eigene Fahrten
+  ungekürzt.
   Fremde Tankvorgänge/Wartungen/km-Stände: sichtbar (Fahrzeugdaten, nicht personenbezogen), Belege ebenfalls.
 - `/sync`: erlaubt nur `trip`, `fuel`, `odometer`, `maintenance`, `maintenance_item`, `maintenance_material`,
   `attachment` mit `vehicle_id` im Scope (bzw. Eltern im Scope); `trip` nur eigene (`driver_sub` = user, wird
@@ -62,7 +63,8 @@ Verwalter (`admin` des Mandanten):
 - `POST /api/t/{tenant}/vehicles/{vid}/invites` `{role: "write"|"read", days?: 1..7 (Default 7)}` →
   201 `{id, token, url, role, expires_at, vehicle: {id, name, plate}}`;
   `url = "{PUBLIC_URL}/einladung/{token}"` (`PUBLIC_URL` aus Env, Default `https://www.odovio.ch`).
-- `GET /api/t/{tenant}/vehicles/{vid}/invites` → offene Einladungen (ohne Token).
+- `GET /api/t/{tenant}/vehicles/{vid}/invites` → offene Einladungen (ohne Token):
+  `[{id, role, created_at, expires_at, created_by}]` (`created_by` = Anzeigename, sonst sub).
 - `DELETE /api/t/{tenant}/vehicles/{vid}/invites/{id}` → widerrufen (204).
 - `GET /api/t/{tenant}/vehicles/{vid}/shares` → `[{id, user_name, role, created_at}]` (aktive).
 - `DELETE /api/t/{tenant}/vehicles/{vid}/shares/{id}` → Freigabe entziehen (204).
@@ -123,14 +125,16 @@ App «Einladung scannen» (VisionKit, wie VIN-Scan) bzw. Universal-/Custom-Link 
   (`start_place_id`, `end_place_id`, `customer_id`, `suggestion_customer_id` der Fahrt, `article_id` des Materials),
   nur leer oder unverändert; `split_of` nur eigene Fahrt im Scope. `driver_sub`/`driver_name` setzt der Server.
 - **Lesen im Scope:** `GET /vehicles` nur freigegebene Fahrzeuge; `stats`, `report.pdf`, `logbook.pdf`,
-  `trips.csv`, `trips/check` erlaubt (fremde Fahrten in PDF/CSV ohne Orte/Zweck/Kunde/Notiz). 403 «Im geteilten
-  Fahrzeug nicht verfügbar»: `periods/…/close`, `year-report(.pdf)`, `activity`, `members`, `audit/verify`,
+  `trips.csv` erlaubt (fremde Fahrten in PDF/CSV ohne Orte/Zweck/Kunde/Notiz). 403 «Im geteilten Fahrzeug nicht
+  verfügbar»: `trips/check` (Teil des Monatsabschlusses), `periods/…/close`, `year-report(.pdf)`, `activity`,
+  `members`, `audit/verify`,
   `audit/anchors`, Einladungs-/Freigabeverwaltung. Belege: Lesen, wenn ein Verweis im Scope liegt (wie `/changes`).
 - **`/history` im Scope:** nur Objekttypen der Fahrzeuge; Objekt ausserhalb des Scopes oder unbekannt → 404; fremde
   Fahrten in allen Revisionen maskiert (inkl. `storno_reason`/`correction_reason`).
 - **KI/Geo:** `/api/geo/*` mit irgendeiner aktiven Freigabe; `trips/suggest` und `scan` mit `write`-Freigabe im
   Mandanten.
-- **Einladungen:** `GET …/invites` → `[{id, role, created_at, expires_at}]`; `DELETE …/invites/{id}` und
+- **Einladungen:** `GET …/invites` → `[{id, role, created_at, expires_at, created_by}]` (Anzeigename aus dem
+  Journal, sonst sub); `DELETE …/invites/{id}` und
   `DELETE …/shares/{id}` sind idempotent (bereits verbraucht/abgelaufen/widerrufen bzw. entzogen → 204 ohne
   Journal-Eintrag); `POST /api/invites/{token}/accept` → `tenant` = Slug. Rate-Limits je Benutzer und Minute:
   `RATE_INVITES` (Einladung erzeugen, 30), `RATE_INVITE` (Vorschau + Annehmen, 20; 429 + `Retry-After`);

@@ -134,7 +134,7 @@ def test_invite_accept_flow(client, world):
     assert revs and all(token not in r and row.token_hash not in r for r in revs)
     listed = client.get(f"{T}/vehicles/{w.a}/invites", headers=ADMIN).json()
     assert listed == [{"id": inv["id"], "role": "write", "created_at": listed[0]["created_at"],
-                       "expires_at": inv["expires_at"]}]
+                       "expires_at": inv["expires_at"], "created_by": "jakob"}]
 
     prev = client.get(f"/api/invites/{token}", headers=GUEST).json()
     assert prev == {"tenant": {"slug": "privat", "name": "privat"},
@@ -299,6 +299,7 @@ def test_scope_changes_filtered_and_masked(client, world):
     assert (foreign["km_start"], foreign["km_end"], foreign["category"], foreign["status"]) == \
         (10000, 10025, "business", "confirmed")
     assert foreign["start_at"] == "2026-11-20T08:00:00+01:00" and foreign["version"] == 1
+    assert foreign["source"] == "manual" and foreign["private_mode"] is False and foreign["km_estimated"] is False
     assert mine["purpose"] == "Eigene Fahrt" and mine["note"] == "meine Notiz" and mine["driver_sub"] == "gast-1"
     assert mine["driver_name"] == "gast"
     assert [x["id"] for x in ch["fuel"]] == [w.fuel_a]
@@ -342,11 +343,10 @@ def test_scope_reports(client, world):
     assert [v["id"] for v in client.get(f"{T}/vehicles", headers=GUEST).json()] == [w.a]
     assert client.get(f"{T}/vehicles/{w.a}/stats", headers=GUEST).status_code == 200
     for path in (f"vehicles/{w.b}/stats", f"vehicles/{w.b}/report.pdf", f"vehicles/{w.b}/logbook.pdf?month=2026-11",
-                 f"vehicles/{w.b}/trips.csv", f"vehicles/{w.b}/trips/check?month=2026-11",
+                 f"vehicles/{w.b}/trips.csv",
                  f"vehicles/{uid()}/stats"):
         assert client.get(f"{T}/{path}", headers=GUEST).status_code == 404, path
     assert client.get(f"{T}/vehicles/{w.a}/report.pdf", headers=GUEST).status_code == 200
-    assert client.get(f"{T}/vehicles/{w.a}/trips/check?month=2026-11", headers=GUEST).status_code == 200
     csv = client.get(f"{T}/vehicles/{w.a}/trips.csv?from=2026-11-01&to=2026-11-30", headers=GUEST).text
     assert "Eigene Fahrt" in csv and "Geheimes Projekt" not in csv and "Kunde AG" not in csv
     assert "Zuhause" not in csv and "Notiz Verwalterin" not in csv and "jakob" in csv
@@ -364,7 +364,9 @@ def test_scope_reports(client, world):
 def test_scope_tenant_wide_endpoints_forbidden(client, world):
     w = world
     share(client, w.a)
-    for method, path in (("get", "activity"), ("get", "members"), ("get", "audit/verify"), ("get", "audit/anchors"),
+    for method, path in (("get", f"vehicles/{w.a}/trips/check?month=2026-11"),
+                         ("get", f"vehicles/{w.b}/trips/check?month=2026-11"),
+                         ("get", "activity"), ("get", "members"), ("get", "audit/verify"), ("get", "audit/anchors"),
                          ("get", f"vehicles/{w.a}/year-report"), ("get", f"vehicles/{w.a}/year-report.pdf"),
                          ("get", f"vehicles/{w.a}/invites"), ("get", f"vehicles/{w.a}/shares")):
         r = getattr(client, method)(f"{T}/{path}", headers=GUEST)
@@ -539,6 +541,13 @@ def test_scope_closed_month_rules_apply(client, world):
     assert statuses(res) == ["applied"]
     ch = client.get(f"{T}/changes?since=0", headers=GUEST).json()
     assert [p["month"] for p in ch["trip_periods"]] == ["2026-10"]
+    # Storno der fremden Fahrt mit Begründung: Begründung im Verlauf für den Gast maskiert
+    applied(client, op("trip", w.trip_a, action="delete", reason="Doppelt erfasst, storniert"))
+    hist = client.get(f"{T}/history/trip/{w.trip_a}", headers=GUEST).json()
+    assert hist[-1]["action"] == "delete" and "storno_reason" in hist[-1]["data"]
+    assert all(r["data"].get("storno_reason") is None and r["data"]["purpose"] is None for r in hist)
+    assert client.get(f"{T}/history/trip/{w.trip_a}", headers=ADMIN).json()[-1]["data"]["storno_reason"] == \
+        "Doppelt erfasst, storniert"
 
 
 def test_read_share(client, world):
