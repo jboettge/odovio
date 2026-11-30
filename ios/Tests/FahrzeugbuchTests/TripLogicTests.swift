@@ -17,6 +17,38 @@ final class TripLogicTests: XCTestCase {
 
     // MARK: RuleEngine
 
+    /// Kalender: Termine bis ±6 h um die Ankunft und im Umkreis von 1 km; zeitnahe gewinnen.
+    func testCalendarSuggestionWiderWindowAndRadius() {
+        let arrival = date("2026-11-24T09:00:00+01:00")
+        var f = TripFacts(tripId: "t", vehicleId: "v", start: arrival.addingTimeInterval(-1800), end: arrival)
+        f.endLat = 47.3769
+        f.endLon = 8.5417
+        func appt(_ title: String, _ start: String, lat: Double = 47.3769 + 0.0072) -> CalendarAppointment {
+            let s = date(start)
+            return CalendarAppointment(title: title, location: nil, start: s, end: s.addingTimeInterval(3600),
+                                       lat: lat, lon: 8.5417)
+        }
+        // 4 h später, 800 m entfernt → früher (±2 h, 400 m) nichts, jetzt Vorschlag mit Hinweis
+        let later = RuleEngine.calendarSuggestion(facts: f, appointments: [appt("Kunde Muster", "2026-11-24T13:00:00+01:00")],
+                                                  customers: [])
+        XCTAssertEqual(later?.purpose, "Kunde Muster")
+        XCTAssertEqual(later?.source, "calendar")
+        XCTAssertTrue(later?.reason.contains("4 h nach der Ankunft") ?? false)
+        XCTAssertLessThan(later?.confidence ?? 1, 0.8)
+        // Zeitnaher Termin gewinnt gegen späteren am gleichen Ort
+        let both = RuleEngine.calendarSuggestion(facts: f, appointments: [appt("Später", "2026-11-24T13:00:00+01:00"),
+                                                                          appt("Gleich", "2026-11-24T09:15:00+01:00")],
+                                                 customers: [])
+        XCTAssertEqual(both?.purpose, "Gleich")
+        XCTAssertGreaterThan(both?.confidence ?? 0, 0.75)
+        // Ausserhalb ±6 h bzw. > 1 km (ohne Text/Kunde) → kein Vorschlag
+        XCTAssertNil(RuleEngine.calendarSuggestion(facts: f, appointments: [appt("Abend", "2026-11-24T16:30:00+01:00")],
+                                                   customers: []))
+        XCTAssertNil(RuleEngine.calendarSuggestion(facts: f, appointments: [appt("Weit", "2026-11-24T09:30:00+01:00",
+                                                                                 lat: 47.3769 + 0.0135)],
+                                                   customers: []))
+    }
+
     func testRulePriorityAndConditions() {
         let general = PurposeRule(id: "r1", priority: 100, fromPlaceId: "home", toPlaceId: "office",
                                   weekdays: "1,2,3,4,5", resultCategory: "commute")
