@@ -83,7 +83,7 @@ targets:
         # Scan von Zapfsäule, Quittung, Tacho und VIN (ios/Fahrzeugbuch/Scan)
         NSCameraUsageDescription: >-
           Die Kamera wird nur verwendet, um Zapfsäule, Tankquittung oder Tacho zu fotografieren und die
-          Fahrgestellnummer (VIN) zu scannen. Text- und Strichcode-Erkennung laufen auf diesem iPhone. Ein Foto verlässt das Gerät nur, wenn du es als Beleg
+          Fahrgestellnummer (VIN) bzw. QR-Codes (Server-Einrichtung, Fahrzeug-Einladung) zu scannen. Text- und Strichcode-Erkennung laufen auf diesem iPhone. Ein Foto verlässt das Gerät nur, wenn du es als Beleg
           speicherst (Übertragung auf deinen Fahrzeugbuch-Server) oder ausdrücklich «Mit KI auswerten» wählst.
         UIBackgroundModes: [location]
   FahrzeugbuchTests:
