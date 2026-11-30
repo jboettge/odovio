@@ -755,7 +755,9 @@ MonthQ = Annotated[str | None, Query(max_length=7)]
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips/check")
 def trips_check(vid: VehicleId, access: TenantAccess, db: DB, month: Annotated[str, Query(max_length=7)]):
-    """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden)."""
+    """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden).
+    Teil des Monatsabschlusses → nicht im Fahrzeug-Scope."""
+    _deny_scope(access)
     first, last = month_bounds(_month(month))
     data = _vehicle_or_404(db, access, vid, allow_deleted=True, date_from=first, date_to=last, children=False)
     return check_month(db, access.tenant, data, month)
@@ -1229,8 +1231,14 @@ def list_invites(vid: VehicleId, access: TenantAccess, db: DB):
         models.VehicleInvite.tenant_id == access.tenant.id, models.VehicleInvite.vehicle_id == v.id,
         models.VehicleInvite.used_at.is_(None), models.VehicleInvite.revoked_at.is_(None),
         models.VehicleInvite.expires_at > now).order_by(models.VehicleInvite.created_at, models.VehicleInvite.id)
-    return [{"id": i.id, "role": i.role, "created_at": i.created_at, "expires_at": i.expires_at}
-            for i in db.scalars(q)]
+    invites = list(db.scalars(q))
+    # Anzeigename des Erstellers aus dem Journal (Revision «invite»), sonst sub
+    names = dict(db.execute(select(models.Revision.entity_id, models.Revision.actor_name).where(
+        models.Revision.tenant_id == access.tenant.id, models.Revision.entity == shares.ENTITY,
+        models.Revision.action == "create", models.Revision.entity_id.in_([i.id for i in invites]))).all()) \
+        if invites else {}
+    return [{"id": i.id, "role": i.role, "created_at": i.created_at, "expires_at": i.expires_at,
+             "created_by": names.get(i.id) or i.created_by} for i in invites]
 
 
 @app.delete("/api/t/{tenant}/vehicles/{vid}/invites/{invite_id}", status_code=status.HTTP_204_NO_CONTENT)

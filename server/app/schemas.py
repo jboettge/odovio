@@ -83,6 +83,7 @@ class InviteOut(BaseModel):
     role: ShareRole
     created_at: str
     expires_at: str
+    created_by: str                       # Anzeigename des Erstellers, sonst sub
 
 
 class ShareOut(BaseModel):
