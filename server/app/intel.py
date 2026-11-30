@@ -3,7 +3,9 @@
 Einbinden in main.py:  from . import intel;  app.include_router(intel.router)
 
 Bewusst ohne Import aus main.py (kein Zirkelimport): Mandantenrecht wird direkt aus den
-Token-Gruppen gelesen (gleiche Logik wie main.tenant_access, aber ohne DB-Zugriff).
+Token-Gruppen gelesen (gleiche Logik wie main.tenant_access). Nur ohne Mitgliedschaft wird die DB nach
+Fahrzeugfreigaben gefragt (docs/FAHRZEUG-TEILEN.md): Geo mit irgendeiner aktiven Freigabe, Vorschläge/
+Bildauswertung mit einer schreibenden Freigabe im Mandanten.
 
 Rate-Limits je Benutzer (gleitendes Fenster; STATE_BACKEND=redis → gemeinsam für alle Worker/Replikas,
 sonst je Prozess; Ausfall des gemeinsamen Zustands → lokal mit Budget-Anteil je Prozess):
@@ -31,9 +33,10 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import classify, geo, security, state, vision
+from . import classify, geo, security, shares, state, vision
 from .auth import TENANT_SLUG, User, can_write, require_user
 from .classify import PrivateTrip, SuggestRequest
+from .db import SessionLocal
 from .geo import GeoNoResult, GeoUnavailable, InvalidTrack, UpstreamBusy, UpstreamError
 from .schemas import Clean
 
@@ -125,9 +128,12 @@ _limit = env_limit
 
 # ---------- Zugriff ----------
 def geo_user(user: CurrentUser) -> User:
-    """Geo: irgendein Mandantenrecht (lesen genügt)."""
+    """Geo: irgendein Mandantenrecht (lesen genügt) oder eine aktive Fahrzeugfreigabe."""
     if not user.tenants:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Kein Mandant zugeordnet")
+        with SessionLocal() as db:
+            shared = shares.has_any(db, user.sub)
+        if not shared:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Kein Mandant zugeordnet")
     limiter.check(f"geo:{user.sub}", _limit("INTEL_RATE_GEO", 30))
     return user
 
@@ -137,7 +143,11 @@ GeoUser = Annotated[User, Depends(geo_user)]
 
 def write_access(tenant: str, user: CurrentUser) -> User:
     slug = tenant.lower()
-    role = user.tenants.get(slug) if len(slug) <= 64 and TENANT_SLUG.match(slug) else None
+    valid = len(slug) <= 64 and TENANT_SLUG.match(slug)
+    role = user.tenants.get(slug) if valid else None
+    if role is None and valid:               # kein Mitglied: Fahrzeugfreigabe (Rolle der Freigabe)
+        with SessionLocal() as db:
+            role = shares.tenant_role(db, slug, user.sub)
     if role is None:
         security.mark_probe("forbidden_tenant")
         security.event("forbidden_tenant", status=403, tenant=slug, reason="kein Mandantenrecht")

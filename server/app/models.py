@@ -1,7 +1,7 @@
 import datetime as dt
 import uuid
 
-from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -353,6 +353,44 @@ class VerifyCheckpoint(Base):
     signature: Mapped[str | None] = mapped_column(String(128))
 
 
+# ---------- Fahrzeug teilen (Alembic 0006, docs/FAHRZEUG-TEILEN.md) ----------
+class VehicleShare(Base):
+    """Fahrzeugfreigabe: Zugriff eines Nutzers (auch Nicht-Mitglied) auf genau ein Fahrzeug des Mandanten
+    («Fahrzeug-Scope»). Nicht synchronisiert, nicht Teil der Fachdaten; Änderungen stehen als Journal-Eintrag
+    (entity «vehicle_share») in der Hash-Kette. Entzug = `revoked_at` setzen (kein physisches Löschen)."""
+
+    __tablename__ = "vehicle_shares"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
+    user_sub: Mapped[str] = mapped_column(String(255), index=True)
+    user_name: Mapped[str | None] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(10))                 # write | read
+    created_by: Mapped[str] = mapped_column(String(255))          # sub
+    created_at: Mapped[str] = mapped_column(String(32))           # UTC ISO-8601
+    revoked_at: Mapped[str | None] = mapped_column(String(32))    # None = aktiv
+
+
+class VehicleInvite(Base):
+    """Einladung (QR-Code) für eine Fahrzeugfreigabe. Nur der SHA-256 des Tokens wird gespeichert;
+    einmalig (`used_at`), höchstens 7 Tage gültig (`expires_at`), widerrufbar (`revoked_at`)."""
+
+    __tablename__ = "vehicle_invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    role: Mapped[str] = mapped_column(String(10))
+    created_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[str] = mapped_column(String(32))
+    used_at: Mapped[str | None] = mapped_column(String(32))
+    used_by: Mapped[str | None] = mapped_column(String(255))
+    revoked_at: Mapped[str | None] = mapped_column(String(32))
+
+
 # ---------- zusammengesetzte Indizes ----------
 # Pull (`/changes`): je Tabelle WHERE tenant_id = ? AND last_seq > ? ORDER BY last_seq
 SYNCED_MODELS = (Vehicle, OdometerReading, FuelEntry, Maintenance, MaintenanceItem, MaintenanceMaterial,
@@ -363,3 +401,7 @@ Index("ix_revisions_tenant_entity", Revision.tenant_id, Revision.entity, Revisio
 Index("ix_trips_vehicle_start", Trip.vehicle_id, Trip.start_at)
 # letzter Anker je Mandant (maybe_anchor bei jedem Sync), Alembic 0003
 Index("ix_anchors_tenant_seq", Anchor.tenant_id, Anchor.seq)
+# höchstens eine aktive Freigabe je Fahrzeug und Nutzer (Alembic 0006)
+ACTIVE_SHARE = text("revoked_at IS NULL")
+Index("uq_vehicle_shares_active", VehicleShare.tenant_id, VehicleShare.vehicle_id, VehicleShare.user_sub, unique=True,
+      sqlite_where=ACTIVE_SHARE, postgresql_where=ACTIVE_SHARE)

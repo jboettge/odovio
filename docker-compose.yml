@@ -107,6 +107,8 @@ services:
       OIDC_WEB_CLIENT_ID: ${OIDC_WEB_CLIENT_ID:-fahrzeugbuch-web}
       # Quellcode-Link in Web/App (AGPL-3.0 § 13); bei geänderter Fassung auf deren Quellcode setzen (nur https)
       SOURCE_URL: ${SOURCE_URL:-https://github.com/jboettge/odovio}
+      # Basis der QR-Einladungslinks «Fahrzeug teilen» ({PUBLIC_URL}/einladung/<token>, nur https)
+      PUBLIC_URL: ${PUBLIC_URL:-https://www.odovio.ch}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       OIDC_REQUIRED_ROLE: ${OIDC_REQUIRED_ROLE:-}
       TENANT_GROUP_PREFIX: ${TENANT_GROUP_PREFIX:-/fahrzeugbuch/}
@@ -224,6 +226,8 @@ services:
       RATE_DEEP_SYNC: ${RATE_DEEP_SYNC:-60}
       RATE_ACTIVITY: ${RATE_ACTIVITY:-60}
       RATE_MEMBERS: ${RATE_MEMBERS:-30}
+      RATE_INVITES: ${RATE_INVITES:-30}
+      RATE_INVITE: ${RATE_INVITE:-20}
       N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-}
       N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
       TAX_CANTON: ${TAX_CANTON:-}

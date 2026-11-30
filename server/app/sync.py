@@ -16,6 +16,11 @@
   `WEB_ONLY`-Entitäten (Steuerparameter) nimmt der Server nur vom Web-Frontend an (azp = OIDC_WEB_CLIENT_ID).
 - `created_by`/`updated_by` (Anzeigename aus dem Token) setzt der Server; Client-Werte werden ignoriert.
   Beide stehen nicht im Revisions-Snapshot (Urheber: revisions.actor_name), werden aber in /changes geliefert.
+- Fahrzeug-Scope (Fahrzeugfreigabe, docs/FAHRZEUG-TEILEN.md, `scope` = freigegebene Fahrzeuge): nur
+  `shares.SCOPE_WRITE`-Objekttypen, alle Verweise (bzw. Eltern) im Scope, Rolle `write` für das Fahrzeug; Fahrten
+  nur eigene (`driver_sub` setzt der Server), Orte/Kunden/Material nur unverändert bzw. leer. Verstösse verwerfen
+  die Op mit einer einheitlichen Meldung (keine Auskunft, ob ein Objekt ausserhalb des Scopes existiert).
+  `/changes` liefert im Scope nur Zeilen der freigegebenen Fahrzeuge, fremde Fahrten maskiert (privacy.view).
 """
 import datetime as dt
 import logging
@@ -27,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
-from . import models, privacy, schemas, security
+from . import models, privacy, schemas, security, shares
 from .attachments import storage
 from .audit import append_revision
 from .auth import User
@@ -74,8 +79,8 @@ ENTITIES: dict[str, tuple[type, type[BaseModel], tuple[Ref, ...]]] = {
 }
 SERVER_ONLY = {"trip_period"}
 WEB_ONLY = {"tax_param": "Steuerparameter nur im Webfrontend bearbeitbar"}
-# Nur im Journal (keine Fachtabelle, nicht synchronisiert): Mitgliederänderungen
-JOURNAL_ONLY = {"membership"}
+# Nur im Journal (keine Fachtabelle, nicht synchronisiert): Mitgliederänderungen, Fahrzeugfreigaben/Einladungen
+JOURNAL_ONLY = {"membership", shares.ENTITY}
 AUTHOR_FIELDS = ("created_by", "updated_by")
 log = logging.getLogger("fahrzeugbuch.sync")
 
@@ -284,11 +289,60 @@ HOOKS: dict[str, Hook] = {"trip": _trip_rules, "place": _place_rules, "attachmen
                           "odometer": _reading_rules, "fuel": _reading_rules, "maintenance": _reading_rules}
 
 
-def _apply(db: Session, tenant: models.Tenant, user: User, op: schemas.SyncOp) -> dict:
+NOT_SHARED = "Nicht freigegeben (Fahrzeugfreigabe)"
+# Fahrzeug-Scope: Verweise auf mandantenweite Stammdaten, die ein Nutzer im Scope nicht sieht – nur leer oder
+# unverändert (z. B. von einem Mitglied gesetzt) zulässig
+SCOPE_FIXED_REFS = {"trip": ("start_place_id", "end_place_id", "customer_id", "suggestion_customer_id"),
+                    "maintenance_material": ("article_id",)}
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Fahrzeug-Scope einer Sync-Anfrage: freigegebene Fahrzeuge mit Rolle."""
+    roles: dict
+
+    @property
+    def vehicles(self) -> frozenset[str]:
+        return frozenset(self.roles)
+
+
+def _scope_writable(ctx: OpContext, scope: Scope, entity: str, obj) -> None:
+    vids = shares.vehicles_for_write(ctx.db, ctx.tenant.id, entity, obj, scope.vehicles)
+    if vids is None:
+        raise Rejected(NOT_SHARED)
+    if any(scope.roles.get(v) != "write" for v in vids):
+        raise Rejected("Nur Lesezugriff auf dieses Fahrzeug")
+
+
+def _scope_existing(ctx: OpContext, scope: Scope, entity: str, obj) -> None:
+    """Bestehendes Objekt: im Scope, Schreibrecht; Fahrten nur eigene."""
+    _scope_writable(ctx, scope, entity, obj)
+    if entity == "trip" and obj.driver_sub != ctx.user.sub:
+        raise Rejected("Fremde Fahrt: nur lesen")
+
+
+def _scope_data(ctx: OpContext, scope: Scope, entity: str, obj, data) -> None:
+    """Neue Daten: Fahrzeug bzw. Eltern im Scope, Stammdaten-Verweise leer/unverändert, split_of nur eigene
+    Fahrt im Scope."""
+    _scope_writable(ctx, scope, entity, data)
+    for fld in SCOPE_FIXED_REFS.get(entity, ()):
+        value = getattr(data, fld)
+        if value is not None and (obj is None or value != getattr(obj, fld)):
+            raise Rejected(NOT_SHARED)
+    if entity == "trip" and data.split_of is not None and (obj is None or data.split_of != obj.split_of):
+        parent = ctx.db.get(models.Trip, data.split_of)
+        if parent is None or parent.tenant_id != ctx.tenant.id or parent.driver_sub != ctx.user.sub \
+                or parent.vehicle_id not in scope.vehicles:
+            raise Rejected(NOT_SHARED)
+
+
+def _apply(db: Session, tenant: models.Tenant, user: User, op: schemas.SyncOp, scope: Scope | None = None) -> dict:
     model, schema, refs = ENTITIES[op.entity]
     base = {"op_id": op.op_id, "entity": op.entity, "id": op.id}
     if op.entity in SERVER_ONLY:
         raise Rejected(f"{op.entity} wird nur vom Server geschrieben")
+    if scope is not None and op.entity not in shares.SCOPE_WRITE:
+        raise Rejected(NOT_SHARED)
     if op.entity in WEB_ONLY and not user.web:
         security.event("web_only_violation", status=200, reason=f"sync {op.entity}")
         raise Rejected(WEB_ONLY[op.entity])
@@ -303,11 +357,15 @@ def _apply(db: Session, tenant: models.Tenant, user: User, op: schemas.SyncOp) -
             raise Rejected("op_id bereits verwendet (anderes Objekt)")
         obj = db.get(model, op.id)
         same = obj is not None and obj.tenant_id == tenant.id
+        if scope is not None and (not same or dup.actor_sub != user.sub):
+            raise Rejected(NOT_SHARED)
         return {**base, "status": "duplicate", "version": obj.version if same else dup.version}
 
     obj = db.get(model, op.id)
     if obj is not None and obj.tenant_id != tenant.id:
         raise Rejected("ID bereits vergeben")
+    if scope is not None and obj is not None:
+        _scope_existing(ctx, scope, op.entity, obj)
     conflict = obj is not None and op.base_version is not None and op.base_version != obj.version
 
     if op.action == "delete":
@@ -324,6 +382,8 @@ def _apply(db: Session, tenant: models.Tenant, user: User, op: schemas.SyncOp) -
             data = schema.model_validate(op.data)
         except ValidationError as e:
             raise Rejected("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())) from e
+        if scope is not None:            # vor der Verweisprüfung: keine Auskunft über Objekte ausserhalb
+            _scope_data(ctx, scope, op.entity, obj, data)
         for fld, ref_model, required in refs:
             ref_id = getattr(data, fld)
             if ref_id is None and not required:
@@ -358,14 +418,17 @@ def _apply(db: Session, tenant: models.Tenant, user: User, op: schemas.SyncOp) -
     return {**base, "status": "conflict" if conflict else "applied", "version": obj.version}
 
 
-def apply_ops(db: Session, tenant: models.Tenant, user: User, ops: list[schemas.SyncOp]) -> list[dict]:
+def apply_ops(db: Session, tenant: models.Tenant, user: User, ops: list[schemas.SyncOp],
+              scope_roles: dict[str, str] | None = None) -> list[dict]:
     """Andere SQLAlchemy-Fehler als Integritäts-/Datenfehler (Verbindung, Serialisierung, Sperre) werden
-    nicht abgefangen: der Aufrufer rollt die ganze Anfrage zurück (→ 503, Client wiederholt)."""
+    nicht abgefangen: der Aufrufer rollt die ganze Anfrage zurück (→ 503, Client wiederholt).
+    scope_roles: Fahrzeug-Scope {vehicle_id: role} (None = Mitglied, voller Zugriff)."""
+    scope = Scope(dict(scope_roles)) if scope_roles is not None else None
     results = []
     for op in ops:
         sp = db.begin_nested()
         try:
-            results.append(_apply(db, tenant, user, op))
+            results.append(_apply(db, tenant, user, op) if scope is None else _apply(db, tenant, user, op, scope))
             sp.commit()
         except Rejected as e:
             sp.rollback()
@@ -385,27 +448,39 @@ CHANGES_LIMIT, CHANGES_MAX = 2000, 5000
 
 
 def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = CHANGES_LIMIT,
-                  mask_private: bool = False) -> dict:
+                  mask_private: bool = False, scope: frozenset[str] | None = None,
+                  own_sub: str | None = None) -> dict:
     """Änderungen mit last_seq > since, höchstens `limit` Zeilen über alle Typen.
 
     Jede Revision betrifft genau ein Objekt → last_seq ist je Mandant eindeutig. Zweistufig mit konstantem
     Speicher: (1) je Tabelle nur die ersten limit+1 last_seq (Index-Only-Scan über (tenant_id, last_seq)),
     daraus die Grenze = limit-kleinste last_seq; (2) nur Zeilen mit since < last_seq ≤ Grenze laden (höchstens
     `limit` Objekte statt bis zu 14 × limit). Ist mehr da, ist cursor = Grenze (alles ≤ cursor ist vollständig
-    geliefert) und has_more = True."""
+    geliefert) und has_more = True.
+
+    Fahrzeug-Scope (`scope`): nur Zeilen der freigegebenen Fahrzeuge (shares.scope_clause, in beiden Stufen),
+    fremde Fahrten (driver_sub ≠ own_sub) maskiert; Cursorlogik unverändert (gefilterte Zeilen fehlen einfach)."""
     limit = max(1, min(limit, CHANGES_MAX))
+    filters: dict[str, list] = {}
+    for entity, (model, _, _) in ENTITIES.items():
+        clause = None if scope is None else shares.scope_clause(entity, model, tenant.id, scope)
+        if scope is not None and clause is None:
+            continue
+        filters[entity] = [model.tenant_id == tenant.id, model.last_seq > since,
+                           *([clause] if clause is not None else [])]
     seqs: list[int] = []
-    for model, _, _ in ENTITIES.values():
-        seqs += db.scalars(select(model.last_seq).where(model.tenant_id == tenant.id, model.last_seq > since)
-                           .order_by(model.last_seq).limit(limit + 1))
+    for entity, where in filters.items():
+        model = ENTITIES[entity][0]
+        seqs += db.scalars(select(model.last_seq).where(*where).order_by(model.last_seq).limit(limit + 1))
     seqs.sort()
     has_more = len(seqs) > limit
     upper = seqs[limit - 1] if has_more else None
     rows: list[tuple[int, str, object]] = []
-    for entity, (model, _, _) in ENTITIES.items():
+    for entity, where in filters.items():
         if not seqs:
             break
-        q = select(model).where(model.tenant_id == tenant.id, model.last_seq > since)
+        model = ENTITIES[entity][0]
+        q = select(model).where(*where)
         if upper is not None:
             q = q.where(model.last_seq <= upper)
         rows += [(r.last_seq, entity, r) for r in db.scalars(q.order_by(model.last_seq))]
@@ -415,7 +490,7 @@ def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = C
         out[CHANGE_KEYS[entity]] = []
     for _, entity, r in rows:
         data = entity_out(r, ENTITIES[entity][1])
-        out[CHANGE_KEYS[entity]].append(privacy.mask(entity, data) if mask_private else data)
+        out[CHANGE_KEYS[entity]].append(privacy.view(entity, data, mask_private=mask_private, own_sub=own_sub))
     return out
 
 

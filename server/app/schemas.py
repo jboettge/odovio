@@ -38,11 +38,77 @@ class TenantInfo(BaseModel):
     role: Role
 
 
+# ---------- Fahrzeug teilen (docs/FAHRZEUG-TEILEN.md) ----------
+ShareRole = Literal["write", "read"]
+
+
+class SharedVehicle(BaseModel):
+    tenant: str
+    tenant_name: str
+    vehicle_id: str
+    vehicle_name: str
+    role: ShareRole
+
+
 class Me(BaseModel):
     sub: str
     name: str | None
     display_name: str | None
-    tenants: list[TenantInfo]
+    tenants: list[TenantInfo]                       # nur Mitgliedschaften
+    shared_vehicles: list[SharedVehicle] = []       # Fahrzeugfreigaben in fremden Fahrzeugbüchern
+
+
+class VehicleRef(BaseModel):
+    id: str
+    name: str
+    plate: str | None
+
+
+class InviteCreate(BaseModel):
+    role: ShareRole
+    days: int = Field(default=7, ge=1, le=7)
+
+
+class InviteCreated(BaseModel):
+    id: str
+    token: str
+    url: str
+    role: ShareRole
+    expires_at: str
+    vehicle: VehicleRef
+
+
+class InviteOut(BaseModel):
+    id: str
+    role: ShareRole
+    created_at: str
+    expires_at: str
+
+
+class ShareOut(BaseModel):
+    id: str
+    user_name: str | None
+    role: ShareRole
+    created_at: str
+
+
+class TenantRef(BaseModel):
+    slug: str
+    name: str
+
+
+class InvitePreview(BaseModel):
+    tenant: TenantRef
+    vehicle: VehicleRef
+    role: ShareRole
+    expires_at: str
+    already: Literal["member", "shared"] | None = None
+
+
+class InviteAccepted(BaseModel):
+    tenant: str
+    vehicle_id: str
+    role: ShareRole
 
 
 # ---------- Gemeinsames Bewirtschaften: Aktivität, Mitglieder ----------

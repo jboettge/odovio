@@ -46,6 +46,7 @@ Auf echtem Gerät zu testen: Hintergrund-Aufzeichnung, Automatik, Wecken nach Be
 - **Nur auf diesem iPhone**: ohne Konto/Server; Daten + lokales Hash-Ketten-Journal in Application Support, Berichte/PDF/CSV und Monatsabschluss lokal (ohne signierten Server-Anker), Sicherung per Export/Import. Später per Assistent auf einen Server übertragbar.
 - **Mit Server (gemeinsam)**: Fahrzeugbücher mit mehreren Personen, Rollen *Verwalten / Bearbeiten / Nur lesen*, „erfasst/geändert von“, Aktivität, signierte Anker, KI-Funktionen.
 - **Administration nur im Webfrontend**: Mitglieder und Steuerparameter ändert der Server nur mit Tokens des Web-Clients (`azp = fahrzeugbuch-web`); die App zeigt sie lesend an.
+- **Fahrzeug teilen**: Verwalter teilen ein einzelnes Fahrzeug per QR-Einladung (einmalig, ≤ 7 Tage, Rolle *Bearbeiten* oder *Lesen*) – auch mit Personen, die nicht Mitglied des Fahrzeugbuchs sind. Diese sehen nur dieses Fahrzeug (Fahrten, Tanken, Wartungen, km-Stände, Belege, Berichte); fremde Fahrten nur mit Fahrer, Zeit und km-Ständen. Der Server erzwingt den Fahrzeug-Scope bei jeder Anfrage (Entzug wirkt sofort). Vertrag: [docs/FAHRZEUG-TEILEN.md](docs/FAHRZEUG-TEILEN.md); Link-Basis `PUBLIC_URL` (Default `https://www.odovio.ch`).
 
 ## Web-Frontend
 
@@ -194,6 +195,9 @@ Schreiben ausschliesslich über `/sync` → jede Änderung läuft durch das Revi
 | GET | `/api/t/{mandant}/history/{entity}/{id}` | Revisionen eines Eintrags |
 | GET | `/api/t/{mandant}/audit/verify[?full=1]` | Kette + Abgleich Datenstand + signierte Anker prüfen (inkrementell; `full=1` vollständig) |
 | GET | `/api/t/{mandant}/audit/anchors` | Signierte Anker zur externen Archivierung |
+| POST/GET/DELETE | `/api/t/{mandant}/vehicles/{id}/invites[/{invite}]` | QR-Einladungen eines Fahrzeugs (Verwalter) |
+| GET/DELETE | `/api/t/{mandant}/vehicles/{id}/shares[/{share}\|/me]` | Fahrzeugfreigaben anzeigen/entziehen bzw. eigene aufgeben |
+| GET/POST | `/api/invites/{token}[/accept]` | Einladung ansehen/annehmen (rate-limitiert, `RATE_INVITE`) |
 
 ### Sync-Protokoll
 

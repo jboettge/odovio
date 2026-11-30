@@ -63,7 +63,7 @@ def test_legacy_database_is_stamped_and_upgraded():
                                  "'2026-01-01T08:00:00+01:00', 'business', 'confirmed', 'manual', false)")
         assert "alembic_version" not in inspect(engine).get_table_names()
         create_schema(engine)
-        assert _version() == _head() == "0005" and BASELINE == "0001"
+        assert _version() == _head() == "0006" and BASELINE == "0001"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT km_estimated, customer_name FROM trips WHERE id = 't1'")).one()
@@ -88,7 +88,7 @@ def test_upgrade_0001_to_0002_keeps_data(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0005"
+        assert _version() == _head() == "0006"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT name, created_by, updated_by FROM vehicles WHERE id = 'v1'")).one()
@@ -120,7 +120,7 @@ def test_upgrade_0004_to_0005_adds_vin(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0005" and _diff() == []
+        assert _version() == _head() == "0006" and _diff() == []
         with engine.connect() as conn:
             assert conn.execute(text("SELECT name, vin FROM vehicles WHERE id = 'v1'")).one() == ("Golf", None)
             col = {c["name"]: c for c in inspect(conn).get_columns("vehicles")}["vin"]
@@ -132,7 +132,9 @@ def test_upgrade_0004_to_0005_adds_vin(monkeypatch):
             command.downgrade(alembic_config(conn), "0004")
             conn.exec_driver_sql("ALTER TABLE vehicles ADD COLUMN vin VARCHAR(17)")     # Spalte schon vorhanden
             command.upgrade(alembic_config(conn), "0005")
-        assert _version() == "0005" and _diff() == []
+            assert "vin" in {c["name"] for c in inspect(conn).get_columns("vehicles")}
+            command.upgrade(alembic_config(conn), "head")
+        assert _version() == _head() and _diff() == []
     finally:
         reset_db()
 
@@ -180,7 +182,7 @@ def test_downgrade_0005_not_supported_without_override(monkeypatch):
                                  "'2026-01-01T08:00:00+01:00', 'business', 'confirmed', 'manual', false)")
         with engine.connect() as conn, pytest.raises(RuntimeError, match="nicht unterstützt"):
             command.downgrade(alembic_config(conn), "0004")
-        assert _version() == "0005"
+        assert _version() == _head()
         monkeypatch.setenv("ALLOW_UNSUPPORTED_DOWNGRADE", "1")
         with engine.connect() as conn:
             command.downgrade(alembic_config(conn), "0001")
@@ -189,6 +191,47 @@ def test_downgrade_0005_not_supported_without_override(monkeypatch):
         with engine.connect() as conn:
             assert conn.execute(text("SELECT count(*) FROM trips WHERE vehicle_id = 'v1'")).scalar() == 1
             assert "vin" not in {c["name"] for c in inspect(conn).get_columns("vehicles")}
+    finally:
+        reset_db()
+
+
+def test_upgrade_0005_to_0006_vehicle_shares(monkeypatch):
+    """Fahrzeug teilen: 0006 legt vehicle_shares/vehicle_invites an (idempotent); höchstens eine aktive Freigabe
+    je (Mandant, Fahrzeug, Nutzer) per partiellem Unique-Index; Downgrade nur mit ALLOW_UNSUPPORTED_DOWNGRADE=1."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    from alembic import command
+    monkeypatch.delenv("ALLOW_UNSUPPORTED_DOWNGRADE", raising=False)
+    reset_db()
+    try:
+        with engine.connect() as conn:
+            command.upgrade(alembic_config(conn), "0005")
+            conn.commit()
+        with engine.begin() as conn:
+            assert "vehicle_shares" not in inspect(conn).get_table_names()
+            conn.exec_driver_sql("INSERT INTO tenants (id, slug, name, seq, head_hash) VALUES (1, 't', 't', 0, 'x')")
+            conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
+                                 "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
+        create_schema(engine)
+        assert _version() == _head() == "0006" and _diff() == []
+        ins = ("INSERT INTO vehicle_shares (id, tenant_id, vehicle_id, user_sub, role, created_by, created_at, "
+               "revoked_at) VALUES (:id, 1, 'v1', 'gast', 'write', 'admin', '2026-11-30T00:00:00+00:00', :rev)")
+        with engine.begin() as conn:
+            conn.execute(text(ins), {"id": "s1", "rev": "2026-11-30T01:00:00+00:00"})   # entzogen
+            conn.execute(text(ins), {"id": "s2", "rev": None})                          # aktiv
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(text(ins), {"id": "s3", "rev": None})                          # zweite aktive
+        with engine.connect() as conn, pytest.raises(RuntimeError, match="nicht unterstützt"):
+            command.downgrade(alembic_config(conn), "0005")
+        assert _version() == "0006"
+        monkeypatch.setenv("ALLOW_UNSUPPORTED_DOWNGRADE", "1")
+        with engine.connect() as conn:
+            command.downgrade(alembic_config(conn), "0005")
+            conn.commit()
+        assert {"vehicle_shares", "vehicle_invites"}.isdisjoint(inspect(engine).get_table_names())
+        create_schema(engine)
+        assert _version() == "0006" and _diff() == []
     finally:
         reset_db()
 

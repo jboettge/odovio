@@ -58,7 +58,7 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import HTTPException, status
 
-from . import config, metrics, runtime, state
+from . import config, logfilter, metrics, runtime, state
 
 log = logging.getLogger("fahrzeugbuch.security")
 
@@ -175,7 +175,7 @@ _PATH_SAFE = "/:@!$&'()*+,;=-._~"
 
 
 def log_path(path: str) -> str:
-    return clean(quote(path.split("?", 1)[0][:1024], safe=_PATH_SAFE), 256)
+    return clean(quote(logfilter.redact(path.split("?", 1)[0][:1024]), safe=_PATH_SAFE), 256)
 
 
 def event(name: str, *, status: int | None = None, reason: str | None = None, throttle: float = 0,
