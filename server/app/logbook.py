@@ -1,7 +1,8 @@
 """Fahrtenbuch-Exporte: PDF (A4 quer), CSV (Excel CH) und Jahresbericht-PDF.
 
 Privatsphäre: Fahrten im Privatmodus zeigen Start/Ziel/Zweck nur als „privat“. Mit `mask_private`
-(Leserolle, z. B. Treuhand) gilt das für alle Privatfahrten (Konzept US6).
+(Leserolle, z. B. Treuhand) gilt das für alle Privatfahrten (Konzept US6). Mit `own_sub` (Fahrzeug-Scope einer
+Fahrzeugfreigabe) zeigen fremde Fahrten nur Fahrer, Zeit und km-Stände (privacy.hides_trip).
 
 Abgeschlossene Monate: Start-/Zielbezeichnung und Kundenname wurden beim Abschluss in die Fahrt
 geschrieben (eingefroren) – spätere Umbenennungen von Orten/Kunden ändern den Bericht nicht.
@@ -20,7 +21,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models, timeutil
+from . import models, privacy, timeutil
 from .report import (
     ACTIONS,
     BOLD,
@@ -73,8 +74,13 @@ class Lookup:
         return f"{c.name} ({c.ref})" if c.ref else c.name
 
 
-def masked(t: models.Trip, mask_private: bool) -> bool:
-    return t.private_mode or (mask_private and t.category == "private")
+def masked(t: models.Trip, mask_private: bool, own_sub: str | None = None) -> bool:
+    return privacy.hides_trip(t.category, t.private_mode, t.driver_sub, mask_private=mask_private, own_sub=own_sub)
+
+
+def _hidden(t: models.Trip) -> str:
+    """Ersatztext für ausgeblendete Angaben: „privat“ bei Privatfahrten, sonst (fremde Fahrt) „–“."""
+    return PRIVATE if t.category == "private" or t.private_mode else "–"
 
 
 def _local(ts: str | None) -> dt.datetime | None:
@@ -88,14 +94,14 @@ def _time_range(t: models.Trip) -> str:
     return f"{s:%H:%M}–{e:%H:%M}" if e.date() == s.date() else f"{s:%H:%M}–{e:%d.%m. %H:%M}"
 
 
-def _route(t: models.Trip, lk: Lookup, mask: bool) -> tuple[str, str]:
-    if masked(t, mask):
-        return PRIVATE, PRIVATE
+def _route(t: models.Trip, lk: Lookup, mask: bool, own_sub: str | None = None) -> tuple[str, str]:
+    if masked(t, mask, own_sub):
+        return _hidden(t), _hidden(t)
     return lk.place(t.start_label, t.start_place_id), lk.place(t.end_label, t.end_place_id)
 
 
-def _purpose(t: models.Trip, lk: Lookup, mask: bool) -> str:
-    if masked(t, mask):
+def _purpose(t: models.Trip, lk: Lookup, mask: bool, own_sub: str | None = None) -> str:
+    if masked(t, mask, own_sub):
         return PRIVATE if t.category == "private" or t.private_mode else ""
     parts = [x for x in (t.purpose, lk.customer(t.customer_id, t.customer_name)) if x]
     return " · ".join(parts)
@@ -119,7 +125,7 @@ def _vehicle_head(tenant: models.Tenant, v: models.Vehicle) -> str:
 
 
 def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                  user_name: str | None, mask_private: bool = False) -> bytes:
+                  user_name: str | None, mask_private: bool = False, own_sub: str | None = None) -> bytes:
     v = data.vehicle
     lk = Lookup(db, tenant.id)
     trips = trips_between(db, tenant.id, v.id, date_from, date_to)
@@ -137,9 +143,9 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
     if trips:
         rows = []
         for t in trips:
-            start, end = _route(t, lk, mask_private)
-            purpose = _purpose(t, lk, mask_private)
-            if t.note and not masked(t, mask_private):
+            start, end = _route(t, lk, mask_private, own_sub)
+            purpose = _purpose(t, lk, mask_private, own_sub)
+            if t.note and not masked(t, mask_private, own_sub):
                 purpose = f"{purpose}\nNotiz: {t.note}" if purpose else f"Notiz: {t.note}"
             dist = trip_km(t)
             rows.append([
@@ -228,10 +234,12 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
         rows = []
         for r in revs:
             d = json.loads(r.data)
-            hide = d.get("private_mode") or (mask_private and d.get("category") == "private")
+            hide = privacy.hides_trip(d.get("category"), d.get("private_mode"), d.get("driver_sub"),
+                                      mask_private=mask_private, own_sub=own_sub)
+            label = PRIVATE if d.get("private_mode") or d.get("category") == "private" else "–"
             rows.append([r.seq, r.recorded_at[:19].replace("T", " "), r.actor_name or r.actor_sub[:8],
                          ACTIONS.get(r.action, r.action) + (" (Konflikt)" if r.conflict else ""),
-                         f"Fahrt v{r.version}", PRIVATE if hide else _describe("trip", d)])
+                         f"Fahrt v{r.version}", label if hide else _describe("trip", d)])
         story.append(_table(["Seq", "Zeitpunkt (UTC)", "Benutzer", "Aktion", "Objekt", "Stand nach Änderung"],
                             rows, [14, 34, 30, 26, 22, 141]))
     else:
@@ -278,7 +286,7 @@ CSV_CHUNK_ROWS = 500
 
 
 def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                   mask_private: bool = False):
+                   mask_private: bool = False, own_sub: str | None = None):
     """CSV (UTF-8 mit BOM, ;) blockweise als Bytes – für StreamingResponse ohne die ganze Datei im Speicher."""
     lk = Lookup(db, tenant.id)
     v = data.vehicle
@@ -289,15 +297,16 @@ def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_f
                 "Zweck", "Kunde", "Fahrer", "Status", "Quelle", "Notiz", "Fahrzeug", "Kennzeichen", "VIN",
                 "ID"])
     for i, t in enumerate(trips_between(db, tenant.id, v.id, date_from, date_to), 1):
-        hide = masked(t, mask_private)
-        start, end = _route(t, lk, mask_private)
+        hide = masked(t, mask_private, own_sub)
+        start, end = _route(t, lk, mask_private, own_sub)
         s, e = _local(t.start_at), _local(t.end_at)
         w.writerow([
             f"{s:%d.%m.%Y}", f"{s:%H:%M}", f"{e:%d.%m.%Y %H:%M}" if e and e.date() != s.date() else
             (f"{e:%H:%M}" if e else ""),
             "" if t.km_start is None else t.km_start, "" if t.km_end is None else t.km_end, f"{trip_km(t):.1f}",
             _cell(start), _cell(end), CATEGORY_NAMES.get(t.category, t.category),
-            PRIVATE if hide else _cell(t.purpose), "" if hide else _cell(lk.customer(t.customer_id, t.customer_name)),
+            _hidden(t) if hide else _cell(t.purpose),
+            "" if hide else _cell(lk.customer(t.customer_id, t.customer_name)),
             _cell(t.driver_name or t.driver_sub), STATUS_NAMES.get(t.status, t.status),
             SOURCE_NAMES.get(t.source, t.source), "" if hide else _cell(t.note), _cell(v.name), _cell(v.plate),
             _cell(v.vin), t.id,

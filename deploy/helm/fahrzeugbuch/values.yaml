@@ -105,6 +105,8 @@ config:
   OIDC_REQUIRED_ROLE: fahrzeugbuch-user
   TENANT_GROUP_PREFIX: /fahrzeugbuch/
   DEFAULT_TENANT: ""
+  # Basis der QR-Einladungslinks «Fahrzeug teilen» ({PUBLIC_URL}/einladung/<token>, nur https)
+  PUBLIC_URL: https://www.odovio.ch
   # leer → Hosts aus ingress.hosts/httpRoute.hostnames + localhost
   ALLOWED_HOSTS: ""
   # Absender, deren X-Forwarded-For/-Proto übernommen wird = Pods des Ingress-Controllers/Gateways

@@ -1,6 +1,8 @@
 # Fahrzeug teilen (Mehrbenutzer je Fahrzeug, Servermodus)
 
-Stand 30.11.2026 – Vertrag für Server, Web und iOS. Entscheide des Nutzers:
+Stand 30.11.2026 – Vertrag für Server, Web und iOS. **Status: Server umgesetzt** (Migration 0006, `app/shares.py`,
+Tests `server/tests/test_vehicle_share.py`; Präzisierungen unten unter «Umsetzung Server»); Web und iOS offen.
+Entscheide des Nutzers:
 
 1. **Geteilt wird ein einzelnes Fahrzeug** – auch mit Nutzern, die nicht Mitglied des Fahrzeugbuchs sind.
 2. **Sichtbarkeit:** Fremde Fahrten zeigen nur Fahrer, Zeit und km-Stände (lückenlose Kette); Ziel, Zweck, Route,
@@ -42,8 +44,9 @@ Im Fahrzeug-Scope gilt:
   fehlen einfach).
 - **Fremde Fahrten** (`driver_sub != user.sub`) maskiert: nur `id`, `vehicle_id`, `start_at`, `end_at`,
   `km_start`, `km_end`, `distance_gps`, `distance_route`, `status`, `category`, `private_mode`, `driver_name`,
-  `km_estimated`, `deleted`, Metadaten; `purpose`, `customer_*`, `*_label`, `*_place_id`, `note`, `suggestion_*`,
-  `track_hash`, `split_of` → `null`. Eigene Fahrten ungekürzt.
+  `km_estimated`, `deleted`, Metadaten, dazu `driver_sub` (eigen/fremd unterscheidbar) und `source` (im Client
+  nicht optional); `purpose`, `customer_*`, `*_label`, `*_place_id`, `note`, `suggestion_*`, `track_hash`,
+  `split_of` → `null` (Positivliste: alle übrigen Felder `null`). Eigene Fahrten ungekürzt.
   Fremde Tankvorgänge/Wartungen/km-Stände: sichtbar (Fahrzeugdaten, nicht personenbezogen), Belege ebenfalls.
 - `/sync`: erlaubt nur `trip`, `fuel`, `odometer`, `maintenance`, `maintenance_item`, `maintenance_material`,
   `attachment` mit `vehicle_id` im Scope (bzw. Eltern im Scope); `trip` nur eigene (`driver_sub` = user, wird
@@ -105,3 +108,37 @@ App «Einladung scannen» (VisionKit, wie VIN-Scan) bzw. Universal-/Custom-Link 
 - Fahrzeug-Scope serverseitig erzwungen (nie nur im Client); IDOR-Tests: fremde Fahrzeuge, Orte, Kunden,
   Belege, Revisionsverlauf (`/history`) fremder Fahrten maskiert bzw. 404.
 - Entzug wirkt sofort (Access-Prüfung je Request).
+
+## Umsetzung Server (Präzisierungen)
+
+- **Rollen je Fahrzeug:** Mehrere Freigaben im selben Mandanten dürfen verschiedene Rollen haben; `Access.role` ist
+  die höchste, Schreibrechte prüft `/sync` bzw. der Beleg-Upload je Fahrzeug. Nur `read`-Freigaben → `/sync` 403.
+- **Stornierte Fahrzeuge:** Freigaben eines stornierten Fahrzeugs sind wirkungslos (kein Scope, nicht in
+  `shared_vehicles`), offene Einladungen dazu ungültig (404); neue Einladungen nur für nicht stornierte Fahrzeuge.
+- **`/api/me`:** `shared_vehicles` nur für Mandanten, in denen der Nutzer **nicht** Mitglied ist.
+- **`/sync` im Scope:** Verstösse → Op `rejected` mit einheitlich `Nicht freigegeben (Fahrzeugfreigabe)` (keine
+  Auskunft, ob ein Objekt ausserhalb existiert; auch für fremde `op_id`-Wiederholungen); fremde Fahrt →
+  `Fremde Fahrt: nur lesen`; Fahrzeug nur mit Leserolle → `Nur Lesezugriff auf dieses Fahrzeug`. Belege: alle
+  Verweise (`vehicle_id`, Tankvorgang, Wartung) im Scope. Verweise auf Stammdaten, die der Nutzer nicht sieht
+  (`start_place_id`, `end_place_id`, `customer_id`, `suggestion_customer_id` der Fahrt, `article_id` des Materials),
+  nur leer oder unverändert; `split_of` nur eigene Fahrt im Scope. `driver_sub`/`driver_name` setzt der Server.
+- **Lesen im Scope:** `GET /vehicles` nur freigegebene Fahrzeuge; `stats`, `report.pdf`, `logbook.pdf`,
+  `trips.csv`, `trips/check` erlaubt (fremde Fahrten in PDF/CSV ohne Orte/Zweck/Kunde/Notiz). 403 «Im geteilten
+  Fahrzeug nicht verfügbar»: `periods/…/close`, `year-report(.pdf)`, `activity`, `members`, `audit/verify`,
+  `audit/anchors`, Einladungs-/Freigabeverwaltung. Belege: Lesen, wenn ein Verweis im Scope liegt (wie `/changes`).
+- **`/history` im Scope:** nur Objekttypen der Fahrzeuge; Objekt ausserhalb des Scopes oder unbekannt → 404; fremde
+  Fahrten in allen Revisionen maskiert (inkl. `storno_reason`/`correction_reason`).
+- **KI/Geo:** `/api/geo/*` mit irgendeiner aktiven Freigabe; `trips/suggest` und `scan` mit `write`-Freigabe im
+  Mandanten.
+- **Einladungen:** `GET …/invites` → `[{id, role, created_at, expires_at}]`; `DELETE …/invites/{id}` und
+  `DELETE …/shares/{id}` sind idempotent (bereits verbraucht/abgelaufen/widerrufen bzw. entzogen → 204 ohne
+  Journal-Eintrag); `POST /api/invites/{token}/accept` → `tenant` = Slug. Rate-Limits je Benutzer und Minute:
+  `RATE_INVITES` (Einladung erzeugen, 30), `RATE_INVITE` (Vorschau + Annehmen, 20; 429 + `Retry-After`);
+  ungültige Tokens zählen zudem wie fremde IDs für die Brute-Force-Sperre (`BRUTE_403_THRESHOLD`).
+  Einladungs-Tokens im Pfad (`/api/invites/…`, `/einladung/…`) werden im Zugriffs- und Sicherheits-Log geschwärzt.
+- **Journal:** Revision `entity = "vehicle_share"`, `entity_id` = Einladungs- bzw. Freigabe-ID, `data.action` ∈
+  `invite`, `invite_revoke`, `accept` (create = neue Freigabe, update = Rolle aktualisiert, mit `previous_role`),
+  `revoke`, `leave`; dazu `vehicle_id`, `role`, ggf. `user_name`, `expires_at`, `invite_id` – nie der Token.
+  Die Aktivität zeigt Kurztexte («Fahrzeug geteilt mit … (Bearbeiten)», «Freigabe für … entzogen» …).
+- **Migration 0006:** `compatible_with_previous = False` (Code von 0005 meldete `vehicle_share`-Journal-Einträge als
+  unbekannt), Downgrade nur mit `ALLOW_UNSUPPORTED_DOWNGRADE=1`.
