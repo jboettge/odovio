@@ -1,6 +1,7 @@
 # Fahrzeug teilen (Mehrbenutzer je Fahrzeug, Servermodus)
 
-Stand 30.11.2026 – Vertrag für Server, Web und iOS. Entscheide des Nutzers:
+Stand 30.11.2026 – Vertrag für Server, Web und iOS. Status: **Web umgesetzt** (inkl. Mock, `web/README.md`).
+Entscheide des Nutzers:
 
 1. **Geteilt wird ein einzelnes Fahrzeug** – auch mit Nutzern, die nicht Mitglied des Fahrzeugbuchs sind.
 2. **Sichtbarkeit:** Fremde Fahrten zeigen nur Fahrer, Zeit und km-Stände (lückenlose Kette); Ziel, Zweck, Route,

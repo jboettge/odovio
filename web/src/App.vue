@@ -9,7 +9,7 @@ import Toasts from './components/Toasts.vue'
 import AlertBox from './components/AlertBox.vue'
 import { authState, logout } from './auth/oidc'
 import { watchIdle, type IdleWatch } from './auth/idle'
-import { currentTenant, displayName, role, selectTenant, session, tenants } from './store/session'
+import { currentTenant, displayName, role, scoped, scopeVehicles, selectTenant, session, sharedVehicles, tenants } from './store/session'
 import { dataState, load, refreshIfStale, reset, vehiclesByName } from './store/data'
 import { visibleNav, type NavItem } from './lib/roles'
 import { ROLE_LABELS } from './lib/roles'
@@ -17,7 +17,7 @@ import { ROLE_LABELS } from './lib/roles'
 const route = useRoute()
 const router = useRouter()
 
-const bare = computed(() => route.name === 'start' || route.name === 'callback' || !authState.user || !session.me)
+const bare = computed(() => route.name === 'start' || route.name === 'callback' || route.name === 'invite' || !authState.user || !session.me)
 
 const mainNav: NavItem[] = [
   { to: '/uebersicht', label: 'Übersicht', icon: 'grid', minRole: 'read' },
@@ -27,8 +27,9 @@ const mainNav: NavItem[] = [
 ]
 const adminNav: NavItem[] = [{ to: '/verwaltung/mitglieder', label: 'Mitglieder', icon: 'users', minRole: 'admin' }]
 
-const nav = computed(() => visibleNav(mainNav, role.value))
-const admin = computed(() => visibleNav(adminNav, role.value))
+// Fahrzeug-Scope (nur geteilte Fahrzeuge): Mandantenbereiche ausgeblendet
+const nav = computed(() => visibleNav(scoped.value ? mainNav.slice(0, 1) : mainNav, role.value))
+const admin = computed(() => (scoped.value ? [] : visibleNav(adminNav, role.value)))
 const vehicles = computed(() => vehiclesByName())
 
 watch(
@@ -64,19 +65,27 @@ onBeforeUnmount(() => idle?.stop())
  * Pfeiltasten im zugeklappten Select (Chromium/Firefox unter Windows/Linux lösen dabei «change» aus) wählen nur vor;
  * gewechselt wird erst mit Enter oder «Wechseln», Escape verwirft die Vorauswahl.
  */
-const tenantDraft = ref(session.tenant ?? '')
-watch(
-  () => session.tenant,
-  (t) => (tenantDraft.value = t ?? ''),
-)
-const tenantPending = computed(() => tenantDraft.value !== '' && tenantDraft.value !== (session.tenant ?? ''))
+/** geteiltes Fahrzeug im Scope: das angezeigte, sonst das erste */
+const scopeShare = computed(() => {
+  const s = scopeVehicles.value
+  return s ? (s.find((x) => x.vehicle_id === route.params.vid) ?? s[0]!) : null
+})
+/** Wert im Wechsler: Mitgliedschaft = Slug, geteiltes Fahrzeug = «geteilt:<Slug>:<Fahrzeug-ID>» */
+const shareKey = (s: { tenant: string; vehicle_id: string }) => `geteilt:${s.tenant}:${s.vehicle_id}`
+const currentKey = computed(() => (scopeShare.value ? shareKey(scopeShare.value) : (session.tenant ?? '')))
+const tenantDraft = ref(currentKey.value)
+watch(currentKey, (k) => (tenantDraft.value = k))
+const tenantPending = computed(() => tenantDraft.value !== '' && tenantDraft.value !== currentKey.value)
 let keyChange = false
 const STEP_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
 
 function switchTenant() {
-  const slug = tenantDraft.value
-  if (!slug || slug === session.tenant) return
-  if (selectTenant(slug)) void router.push('/uebersicht')
+  const key = tenantDraft.value
+  if (!key || key === currentKey.value) return
+  const shared = sharedVehicles.value.find((s) => shareKey(s) === key)
+  if (shared) {
+    if (selectTenant(shared.tenant)) void router.push(`/fahrzeuge/${shared.vehicle_id}`)
+  } else if (selectTenant(key)) void router.push('/uebersicht')
 }
 function onTenantKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter') {
@@ -151,17 +160,21 @@ function onNavKeydown(e: KeyboardEvent) {
       >
         <Icon :name="navOpen ? 'x' : 'menu'" size="sm" />Menü
       </button>
-      <div v-if="tenants.length > 1" class="row tenant-switch">
+      <div v-if="tenants.length + sharedVehicles.length > 1" class="row tenant-switch">
         <label for="tenant-select" class="muted small">Fahrzeugbuch</label>
         <select id="tenant-select" class="select" :value="tenantDraft" aria-describedby="tenant-hint" @change="onTenantChange" @keydown="onTenantKeydown" @pointerdown="keyChange = false">
           <option v-if="!session.tenant" value="" disabled>Bitte wählen</option>
           <option v-for="t in tenants" :key="t.slug" :value="t.slug">{{ t.name || t.slug }} ({{ ROLE_LABELS[t.role] }})</option>
+          <option v-for="s in sharedVehicles" :key="shareKey(s)" :value="shareKey(s)">Geteilt: {{ s.vehicle_name }} ({{ s.tenant_name || s.tenant }})</option>
         </select>
         <span id="tenant-hint" class="sr-only">Mit Enter wechseln</span>
         <button v-if="tenantPending" type="button" class="btn btn-primary btn-sm" @click="switchTenant">Wechseln</button>
       </div>
       <div v-else-if="currentTenant" class="row tenant-switch">
         <span class="muted small">Fahrzeugbuch</span><strong>{{ currentTenant.name || currentTenant.slug }}</strong>
+      </div>
+      <div v-else-if="scopeShare" class="row tenant-switch">
+        <span class="muted small">Fahrzeugbuch</span><strong>Geteilt: {{ scopeShare.vehicle_name }} ({{ scopeShare.tenant_name || scopeShare.tenant }})</strong>
       </div>
       <RoleBadge v-if="role" :role="role" />
       <span class="topbar-spacer"></span>
@@ -175,19 +188,21 @@ function onNavKeydown(e: KeyboardEvent) {
         </li>
       </ul>
       <template v-if="vehicles.length && session.tenant">
-        <div class="sidenav-section" id="nav-vehicles">Fahrzeuge</div>
+        <div class="sidenav-section" id="nav-vehicles">{{ scoped ? 'Geteilte Fahrzeuge' : 'Fahrzeuge' }}</div>
         <ul aria-labelledby="nav-vehicles">
           <li v-for="v in vehicles" :key="v.id">
             <RouterLink :to="`/fahrzeuge/${v.id}`" class="vehicle-link"><Icon name="car" />{{ v.name }}</RouterLink>
           </li>
         </ul>
       </template>
-      <div class="sidenav-section" id="nav-book">Fahrzeugbuch</div>
-      <ul aria-labelledby="nav-book">
-        <li v-for="n in nav.slice(1)" :key="n.to">
-          <RouterLink :to="n.to"><Icon :name="n.icon" />{{ n.label }}</RouterLink>
-        </li>
-      </ul>
+      <template v-if="nav.length > 1">
+        <div class="sidenav-section" id="nav-book">Fahrzeugbuch</div>
+        <ul aria-labelledby="nav-book">
+          <li v-for="n in nav.slice(1)" :key="n.to">
+            <RouterLink :to="n.to"><Icon :name="n.icon" />{{ n.label }}</RouterLink>
+          </li>
+        </ul>
+      </template>
       <template v-if="admin.length">
         <div class="sidenav-section" id="nav-admin">Verwaltung</div>
         <ul aria-labelledby="nav-admin">

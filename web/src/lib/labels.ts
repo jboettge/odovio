@@ -137,4 +137,5 @@ export const GLOSSARY: { term: string; text: string }[] = [
   { term: 'Monatsabschluss', text: 'Sperrt alle Fahrten eines abgelaufenen Monats. Korrekturen danach nur per Storno mit Begründung.' },
   { term: 'Stornieren', text: 'Einträge werden nie gelöscht, sondern als storniert markiert und bleiben im Änderungsprotokoll sichtbar.' },
   { term: 'Änderungsprotokoll', text: 'Jede Änderung wird auf dem Server unveränderlich in einer Hash-Kette gespeichert und regelmässig signiert.' },
+  { term: 'Geteiltes Fahrzeug', text: 'Zugriff auf ein einzelnes Fahrzeug eines fremden Fahrzeugbuchs (Einladung per QR-Code). Fahrten anderer zeigen nur Fahrer, Zeit und Kilometer.' },
 ]

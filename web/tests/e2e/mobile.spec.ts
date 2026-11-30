@@ -95,6 +95,52 @@ test.describe('390 px', () => {
   })
 })
 
+test.describe('390 px Teilen', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('Teilen-Dialog (QR-Code, Link, Listen) und Einladungsseite ohne horizontales Scrollen', async ({ page, problems: _p }) => {
+    await login(page, 'jakob', '/uebersicht?buch=privat')
+    await page.getByRole('link', { name: 'Skoda Octavia öffnen' }).click()
+    await page.getByRole('button', { name: 'Teilen' }).click()
+    const dlg = page.getByRole('dialog', { name: 'Skoda Octavia teilen' })
+    await expect(dlg.getByText('Mia Brunner')).toBeVisible()
+    const noScroll = async (what: string) => {
+      const m = await dlg.evaluate((d) => {
+        const r = d.getBoundingClientRect()
+        const body = d.querySelector('.dialog-body') as HTMLElement
+        return { left: r.left, right: r.right, sw: body.scrollWidth, cw: body.clientWidth, vw: document.documentElement.clientWidth, psw: document.documentElement.scrollWidth }
+      })
+      expect(m.left, what).toBeGreaterThanOrEqual(0)
+      expect(m.right, what).toBeLessThanOrEqual(m.vw)
+      expect(m.sw, `${what}: kein horizontales Scrollen im Dialog`).toBeLessThanOrEqual(m.cw)
+      expect(m.psw, `${what}: Seite`).toBeLessThanOrEqual(m.vw)
+    }
+    await noScroll('Teilen')
+    await dlg.getByRole('button', { name: 'Einladung erstellen' }).click()
+    const qr = dlg.getByRole('img', { name: /^QR-Code der Einladung/ })
+    await expect(qr).toBeVisible()
+    await noScroll('Teilen mit QR-Code')
+    // QR-Code gross genug zum Scannen, Link vollständig im Feld (nicht abgeschnitten im Layout)
+    expect((await qr.boundingBox())!.width).toBeGreaterThanOrEqual(180)
+    await expect(dlg.getByLabel('Einladungslink')).toBeVisible()
+    // Bestätigung (Widerrufen) passt ebenfalls
+    await dlg.getByRole('button', { name: /^Einladung «Bearbeiten».* widerrufen$/ }).click()
+    const confirm = page.getByRole('dialog', { name: 'Einladung widerrufen' })
+    await expect(confirm).toBeVisible()
+    const c = await confirm.evaluate((d) => ({ right: d.getBoundingClientRect().right, vw: document.documentElement.clientWidth }))
+    expect(c.right).toBeLessThanOrEqual(c.vw)
+    await confirm.getByRole('button', { name: 'Widerrufen' }).click()
+    await expect(dlg.getByText('Keine offenen Einladungen.')).toBeVisible()
+    await expect(dlg.getByRole('img', { name: /^QR-Code der Einladung/ })).toHaveCount(0)
+
+    // Einladungsseite schmal
+    await page.goto('/einladung/x')
+    await expect(page.getByText('Einladung nicht gültig', { exact: true })).toBeVisible()
+    const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
+    expect(m.sw).toBeLessThanOrEqual(m.cw)
+  })
+})
+
 test('1440 px: Navigation immer sichtbar, kein Menü-Knopf', async ({ page, problems: _p }) => {
   await login(page, 'jakob', '/uebersicht?buch=privat')
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible()

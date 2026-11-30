@@ -43,6 +43,8 @@ export const USERS = {
   treuhand: { sub: 'u-treuhand', username: 'treuhand', name: 'Treuhand Keller', email: 'keller@treuhand.example', tenants: { privat: 'read', 'muster-ag': 'read' } },
   lea: { sub: 'u-lea', username: 'lea', name: 'Lea Fischer', email: 'lea@muster-ag.example', tenants: { 'muster-ag': 'write' } },
   neu: { sub: 'u-neu', username: 'neu', name: 'Nora Neu', email: 'nora@example.ch', tenants: {} },
+  // kein Mitglied: Skoda Octavia (privat) per Fahrzeugfreigabe geteilt (Fahrzeug-Scope, docs/FAHRZEUG-TEILEN.md)
+  mia: { sub: 'u-mia', username: 'mia', name: 'Mia Brunner', email: 'mia@example.ch', tenants: {} },
 }
 
 export const ENTITY_KEYS = {
@@ -55,6 +57,8 @@ export const ENTITY_KEYS = {
 export class Tenant {
   constructor(slug) {
     this.slug = slug
+    /** Anzeigename (Einladung, geteilte Fahrzeuge) */
+    this.name = slug
     this.seq = 0
     this.head = '0'.repeat(64)
     this.rows = Object.fromEntries(Object.keys(ENTITY_KEYS).map((e) => [e, new Map()]))
@@ -62,6 +66,10 @@ export class Tenant {
     this.anchors = []
     this.members = []
     this.blobs = new Map()
+    /** Fahrzeugfreigaben {id, vehicle_id, user_sub, user_name, role, created_by, created_at, revoked_at} */
+    this.shares = []
+    /** Einladungen {id, vehicle_id, token_hash, role, created_by, created_by_name, created_at, expires_at, used_at, used_by, revoked_at} */
+    this.invites = []
     /** Änderungsprotokoll [seq, entity, id] in Seq-Reihenfolge (für effizientes /changes bei grossen Daten) */
     this.log = []
   }
@@ -320,6 +328,7 @@ export function buildDemo(now = new Date()) {
   // ================= privat =================
   {
     const t = new Tenant('privat')
+    t.name = 'Familie Muster'
     tenants.privat = t
     const jakob = USERS.jakob
     const anna = USERS.anna
@@ -364,6 +373,15 @@ export function buildDemo(now = new Date()) {
 
     const tripsFrom = new Date(today.getFullYear(), today.getMonth() - 5, 1)
     const sim = simulate({ t, vehicle: skoda, driver: jakob, actor, from: start, today, tripsFrom, rand: rng(42), places, customers, targetKm: 53410, consumption: 6.4, business: false })
+    // Eine Fahrt im Skoda fuhr Mia (geteiltes Fahrzeug): für sie ungekürzt, für andere Geteilte nur Fahrer/Zeit/km
+    const miaTrip = sim.events.find((e) => e.kind === 'trip')
+    if (miaTrip) {
+      Object.assign(miaTrip.row, {
+        driver_sub: USERS.mia.sub, driver_name: USERS.mia.name, start_place_id: null, end_place_id: null, start_label: 'Zürich Altstetten',
+        end_label: 'Winterthur', category: 'business', purpose: 'Kundenbesuch Winterthur', customer_id: null, suggestion_category: 'business',
+      })
+    }
+    t.shares.push({ id: '5a4e0000-0000-4000-a000-000000000001', vehicle_id: skoda.id, user_sub: USERS.mia.sub, user_name: USERS.mia.name, role: 'write', created_by: jakob.sub, created_at: addDays(tripsFrom, -3).toISOString(), revoked_at: null })
     const sim2 = simulate({ t, vehicle: corolla, driver: anna, actor: anna.name, from: start, today, tripsFrom: addDays(today, 1), rand: rng(7), places, customers, targetKm: 28745, consumption: 4.6, business: false })
     skoda.initial_km = sim.initialKm
     corolla.initial_km = sim2.initialKm
@@ -440,6 +458,7 @@ export function buildDemo(now = new Date()) {
   // ================= muster-ag =================
   {
     const t = new Tenant('muster-ag')
+    t.name = 'Muster AG'
     tenants['muster-ag'] = t
     const jakob = USERS.jakob
     const lea = USERS.lea

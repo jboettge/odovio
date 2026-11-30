@@ -51,16 +51,20 @@ export interface GateMeta {
   public?: boolean
   /** Mindestrolle im aktuellen Fahrzeugbuch; fehlt = keine Fahrzeugbuch-Rolle nötig (z. B. Konto). */
   minRole?: Role
+  /** Auch im Fahrzeug-Scope (nur geteilte Fahrzeuge) erreichbar: Fahrzeugseiten, Übersicht. */
+  scope?: boolean
 }
 
 export type GateResult = 'ok' | 'login' | 'choose-tenant' | 'forbidden'
 
 /** Entscheidung des Router-Guards (rein, testbar). */
-export function gate(meta: GateMeta, ctx: { authenticated: boolean; role: Role | null; tenant: string | null }): GateResult {
+export function gate(meta: GateMeta, ctx: { authenticated: boolean; role: Role | null; tenant: string | null; scoped?: boolean }): GateResult {
   if (meta.public) return 'ok'
   if (!ctx.authenticated) return 'login'
   if (!meta.minRole) return 'ok'
   if (!ctx.tenant) return 'choose-tenant'
+  // Fahrzeug-Scope: Mandantenbereiche (Stammdaten, Aktivität, Integrität, Mitglieder, Monatsabschluss) gesperrt
+  if (ctx.scoped && !meta.scope) return 'forbidden'
   return hasRole(ctx.role, meta.minRole) ? 'ok' : 'forbidden'
 }
 

@@ -17,7 +17,7 @@ import { notify, errorText } from '../../store/toasts'
 import { CATEGORY_LABELS, scopeLabel } from '../../lib/labels'
 import { useAsync } from '../../use/async'
 
-const { vid, vehicle, tenant } = useVehicle()
+const { vid, vehicle, tenant, scoped } = useVehicle()
 const today = new Date()
 const yearStart = `${today.getFullYear()}-01-01`
 
@@ -96,8 +96,9 @@ const years = computed(() => Array.from({ length: 6 }, (_, i) => today.getFullYe
 const year = ref(today.getFullYear())
 // Jahresbericht vom Server: beim schnellen Jahres-/Fahrzeugwechsel zählt nur die letzte Antwort
 const reportRes = useAsync(
-  () => ({ tenant: tenant.value, vid: vid.value, year: year.value }),
-  (a, signal): Promise<YearReport | null> => endpoints.yearReport(a.tenant, a.vid, a.year, signal),
+  () => ({ tenant: tenant.value, vid: vid.value, year: year.value, scoped: scoped.value }),
+  // Jahresbericht (Steuer) gehört nicht zum Fahrzeug-Scope (Server: 403) – im geteilten Fahrzeug nicht laden
+  (a, signal): Promise<YearReport | null> => (a.scoped ? Promise.resolve(null) : endpoints.yearReport(a.tenant, a.vid, a.year, signal)),
   null as YearReport | null,
   { resetOnError: true },
 )
@@ -155,7 +156,7 @@ const items = computed(() => Object.entries(report.value?.items ?? {}))
     </section>
   </div>
 
-  <section class="card mt-3" aria-labelledby="rep-year">
+  <section v-if="!scoped" class="card mt-3" aria-labelledby="rep-year">
     <div class="card-header">
       <h2 id="rep-year">Jahresbericht {{ year }}</h2>
       <div class="actions">

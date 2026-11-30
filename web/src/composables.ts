@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import type { EntityMap, EntityName, FuelEntry, Maintenance, OdometerReading, SyncOp, Trip } from './api/types'
 import { ApiError } from './api/client'
 import { all, byId, ofVehicle, sync, SyncRejected, type SyncOutcome } from './store/data'
-import { role, session } from './store/session'
+import { scoped, session, vehicleRole } from './store/session'
 import { notify, errorText } from './store/toasts'
 import { canWrite } from './lib/roles'
 import { deleteOp, upsertOp, uuid, validate, type FieldErrors } from './lib/schema'
@@ -26,7 +26,10 @@ export function useVehicle() {
     maintenance: of('maintenance'),
     periods: computed(() => ofVehicle('trip_period', vid.value).filter((p) => !p.deleted)),
     tenant: computed(() => session.tenant ?? ''),
-    writable: computed(() => canWrite(role.value)),
+    // Fahrzeug-Scope: Rolle der Freigabe dieses Fahrzeugs
+    writable: computed(() => canWrite(vehicleRole(vid.value))),
+    /** geteiltes Fahrzeug (Fahrzeug-Scope, nicht Mitglied) */
+    scoped,
   }
 }
 

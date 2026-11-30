@@ -8,11 +8,75 @@ export interface TenantInfo {
   name?: string | null
 }
 
+/** Rolle einer Fahrzeugfreigabe (nie Verwalten). */
+export type ShareRole = 'write' | 'read'
+
+/** Mit mir geteiltes Fahrzeug eines fremden Fahrzeugbuchs (Fahrzeug-Scope, docs/FAHRZEUG-TEILEN.md). */
+export interface SharedVehicle {
+  tenant: string
+  tenant_name?: string | null
+  vehicle_id: string
+  vehicle_name: string
+  role: ShareRole
+}
+
 export interface Me {
   sub: string
   name: string | null
   display_name?: string | null
+  /** nur Mitgliedschaften */
   tenants: TenantInfo[]
+  /** Fahrzeugfreigaben in fremden Fahrzeugbüchern (ältere Server: fehlt) */
+  shared_vehicles?: SharedVehicle[]
+}
+
+// ---------- Fahrzeug teilen ----------
+export interface VehicleRef {
+  id: string
+  name: string
+  plate: string | null
+}
+
+/** Neu erzeugte Einladung: Token und Link nur in dieser Antwort. */
+export interface InviteCreated {
+  id: string
+  token: string
+  url: string
+  role: ShareRole
+  expires_at: string
+  vehicle: VehicleRef
+}
+
+/** Offene Einladung (ohne Token). */
+export interface Invite {
+  id: string
+  role: ShareRole
+  expires_at: string
+  created_at?: string | null
+  created_by?: string | null
+}
+
+/** Aktive Fahrzeugfreigabe. */
+export interface VehicleShare {
+  id: string
+  user_name: string | null
+  role: ShareRole
+  created_at: string
+}
+
+export interface InvitePreview {
+  tenant: { slug: string; name?: string | null }
+  vehicle: VehicleRef
+  role: ShareRole
+  expires_at: string
+  already: 'member' | 'shared' | null
+}
+
+export interface InviteAccepted {
+  /** Slug (Vertrag); toleriert auch {slug, name} */
+  tenant: string | { slug: string; name?: string | null }
+  vehicle_id: string
+  role: ShareRole
 }
 
 export interface AuthConfig {

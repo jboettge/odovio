@@ -17,7 +17,7 @@ export const test = base.extend<{ problems: string[] }>({
 export { expect }
 
 /** Anmeldung über den Mock-Keycloak; optional Fahrzeugbuch wählen. */
-export async function login(page: Page, user: 'jakob' | 'anna' | 'treuhand' | 'lea' | 'neu', path = '/uebersicht', tenant?: string) {
+export async function login(page: Page, user: 'jakob' | 'anna' | 'treuhand' | 'lea' | 'neu' | 'mia', path = '/uebersicht', tenant?: string) {
   await page.goto(path)
   await page.locator(`button[data-user="${user}"]`).click()
   if (tenant) {

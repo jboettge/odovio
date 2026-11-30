@@ -333,6 +333,16 @@ export function load(tenant: string, opts: { force?: boolean } = {}): Promise<vo
   return run
 }
 
+/**
+ * Vollständig neu laden, wenn sich der Fahrzeug-Scope im selben Fahrzeugbuch ändert (Freigabe angenommen/aufgegeben):
+ * der Server filtert /changes je Scope, ein Delta ab Cursor enthält ältere Zeilen eines neu geteilten Fahrzeugs nicht.
+ */
+export function reloadIfCurrent(tenant: string): void {
+  if (dataState.tenant !== tenant) return
+  reset(tenant)
+  load(tenant).catch(() => undefined)
+}
+
 export async function refresh(): Promise<void> {
   if (dataState.tenant) await load(dataState.tenant, { force: true })
 }

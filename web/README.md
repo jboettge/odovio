@@ -8,10 +8,12 @@ Deutsch (Schweizer Schreibweise, `53’410 km`, `CHF 1’234.50`, `25.11.2026`).
 
 | Pfad | Inhalt | Mindestrolle |
 |---|---|---|
-| `/` | Anmelden, Fahrzeugbuch wählen (Rolle sichtbar) | – |
+| `/` | Anmelden, Fahrzeugbuch bzw. geteiltes Fahrzeug wählen (Rolle sichtbar) | – |
+| `/einladung/:token` | Einladung zu einem geteilten Fahrzeug (QR-Code): Vorschau → «Annehmen» → Fahrzeug; Token wird sofort aus der URL entfernt (nur `sessionStorage`) | – (Anmeldung beim Annehmen) |
 | `/uebersicht` | Fahrzeug-Kacheln (km, Ø Verbrauch, Kosten, Fälligkeiten), offene Bestätigungen/Lücken, letzte Aktivität | Lesen |
 | `/fahrzeuge/:id` (+ `/fahrten`, `/tanken`, `/wartungen`, `/kilometerstaende`, `/berichte`) | Kennzahlen, Diagramme, Tabellen, Belege, Berichte/Downloads, Jahresbericht; Tanken, Wartungen (Checkliste, Material aus dem Stamm, Belege) und km-Stände erfassen/bearbeiten (Bearbeiten, Schnellaktionen in der Übersicht, `?neu=1`) | Lesen |
 | `/fahrzeuge/:id/monatsabschluss` | Prüfung + Abschluss mit Bestätigung | Bearbeiten |
+| `/fahrzeuge/:id` › «Teilen» | Einladung (Rolle Bearbeiten/Lesen, 1–7 Tage) als QR-Code + Link, offene Einladungen widerrufen, Freigaben entziehen | Verwalten |
 | `/aktivitaet` | Feed mit Filter und Nachladen, Verlauf je Eintrag (Seitenpanel) | Lesen |
 | `/integritaet` | Prüfung, Ergebnis, Anker, Grenzen | Lesen |
 | `/stammdaten/{fahrzeuge,orte,kunden,regeln,steuerparameter,material}` | ansehen (Lesen) bzw. erfassen/bearbeiten/stornieren (Bearbeiten) | Lesen |
@@ -22,6 +24,14 @@ Rollen: `admin` (Verwalten) ⊇ `write` (Bearbeiten) ⊇ `read` (Lesen). Router-
 Seiten erscheinen nicht in der Navigation (direkter Aufruf → «Kein Zugriff»). Deep-Links funktionieren auch vor dem
 Login (Rücksprung über den OIDC-`state`), optional mit Fahrzeugbuch: `/verwaltung/mitglieder?buch=privat`,
 `/stammdaten/steuerparameter?buch=privat`.
+
+Fahrzeug teilen (`docs/FAHRZEUG-TEILEN.md`): Wer nur eine Fahrzeugfreigabe hat (`/api/me.shared_vehicles`), wählt im
+Wechsler «Geteilt: <Fahrzeug> (<Fahrzeugbuch>)» und arbeitet im Fahrzeug-Scope: nur die Fahrzeugseiten (ohne
+Monatsabschluss und Jahresbericht) und die Übersicht der geteilten Fahrzeuge; Stammdaten, Aktivität, Integrität und
+Mitglieder sind ausgeblendet («Kein Zugriff» bei direktem Aufruf). Fremde Fahrten erscheinen als «Fahrt von <Name>»
+ohne Ziel/Zweck und sind nicht stornierbar; Schreibrechte gelten je Fahrzeug (Rolle der Freigabe). «Freigabe
+aufgeben» auf der Fahrzeugseite und unter Konto. Der QR-Code wird lokal als inline SVG erzeugt (`uqr`, nur im lazy
+geladenen Teilen-Dialog).
 
 Schreibaktionen laufen über `POST /api/t/{t}/sync` (eine Op je Aktion, Feldgrenzen wie die Server-Schemas, ganzes
 Objekt wird gesendet), danach wird inkrementell ab Cursor neu geladen. Stornos in abgeschlossenen Monaten verlangen
@@ -50,6 +60,10 @@ zusätzlich `http://localhost:5173/auth/callback` als Redirect und `http://local
 Refresh, Revoke, end_session), alle verwendeten API-Endpunkte mit Rollen, Maskierung der Privatfahrten für die
 Leserolle, Hash-Kette/Verlauf, Monatsabschluss inkl. 409/422, Mitglieder inkl. 409 (letzter Verwalter) und
 «Verwaltung nur im Webfrontend» (Mitglieder-Mutationen und `tax_param`-Ops nur mit `azp=fahrzeugbuch-web`).
+Fahrzeug teilen gemäss `docs/FAHRZEUG-TEILEN.md`: Einladungen/Freigaben (nur Verwalter), `/api/invites/{token}` +
+`accept` (409 für Mitglieder, Fehlversuche begrenzt), Fahrzeug-Scope (gefiltertes `/changes`, fremde Fahrten
+maskiert – auch im Verlauf und CSV –, Sync nur Fahrzeugdaten und eigene Fahrten, 403 für Mandantenbereiche). Der
+Einladungslink nimmt `PUBLIC_URL` (Env), sonst den Origin der Anfrage.
 Mit `--static dist` liefert er die gebaute SPA mit denselben Sicherheits-Headern (CSP) aus wie in Produktion.
 
 Demo-Benutzer (Auswahl auf der Mock-Anmeldeseite):
@@ -61,9 +75,11 @@ Demo-Benutzer (Auswahl auf der Mock-Anmeldeseite):
 | `treuhand` Treuhand Keller | privat: read, muster-ag: read |
 | `lea` Lea Fischer | muster-ag: write |
 | `neu` Nora Neu | – (zum Einladen) |
+| `mia` Mia Brunner | – ; Skoda Octavia aus «privat» geteilt (Bearbeiten), eine eigene Fahrt |
 
 Teststeuerung: `POST /__mock/reset`, `POST /__mock/config` (`{"members501":true}`, `{"rate429":"verify"}`,
-`{"tokenTtl":30}`, `{"dropResponseOnce":true}` = nächsten Sync anwenden, Antwort aber abbrechen; `{"failUploadOnce":true}` = nächster Beleg-Upload 503), `POST /__mock/expire-tokens`.
+`{"tokenTtl":30}`, `{"dropResponseOnce":true}` = nächsten Sync anwenden, Antwort aber abbrechen; `{"failUploadOnce":true}` = nächster Beleg-Upload 503), `POST /__mock/expire-tokens`,
+`POST /__mock/expire-invites` (alle Einladungen abgelaufen).
 Mitglieds-IDs entsprechen wie beim Server der Keycloak-Benutzer-ID (`sub`). Umgebungsvariablen: `MOCK_TOKEN_TTL`, `MOCK_PAGE_MAX`, `MOCK_SEED`.
 `--seed large` (bzw. `npm run mock:large`) ersetzt «privat» durch einen Lasttest-Bestand (siehe Skalierung).
 
@@ -198,6 +214,10 @@ Ausgelegt auf viele Jahre, viele Fahrzeuge und 100k+ Fahrten je Fahrzeugbuch, be
   `eslint-plugin-security`); Links aus Daten nur `https:` oder relative Pfade, externe Links mit
   `rel="noopener noreferrer"`; Download-Dateinamen aus `Content-Disposition` werden bereinigt.
 - Belege und PDFs werden mit Bearer geladen und als `blob:`-URL angezeigt/gespeichert (nie direkt verlinkt).
-- Abhängigkeiten exakt gepinnt (`package-lock.json`), keine CDNs, kein Tracking. Das Lockfile wurde mit
+- Einladungs-Token (Fahrzeug teilen): beim Aufruf von `/einladung/<token>` sofort aus der Adresse entfernt, über die
+  Anmeldung nur im `sessionStorage` gerettet (nicht im OIDC-`state`, nicht im Verlauf), `Referrer-Policy: no-referrer`;
+  nach Annahme/Ablehnung gelöscht. QR-Code als inline SVG (kein `data:`-Bild, keine externe Ressource).
+- Abhängigkeiten exakt gepinnt (`package-lock.json`), keine CDNs, kein Tracking. Laufzeit: `vue`, `vue-router`,
+  `oidc-client-ts`, `uqr` (QR-Kodierung, MIT, ohne Abhängigkeiten, nur im lazy geladenen Teilen-Dialog). Das Lockfile wurde mit
   `npx npm@11.6.2 install` erzeugt (npm 10.9 bricht beim Auflösen von vitest 4.1 mit «edgesOut» ab);
   `npm ci` funktioniert mit npm 10 und 11.

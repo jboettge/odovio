@@ -10,7 +10,8 @@ import Loading from '../components/Loading.vue'
 import SourceLink from '../components/SourceLink.vue'
 import { authState, login, logout, safeReturnTo } from '../auth/oidc'
 import { IDLE_TIMEOUT_MIN, LOGOUT_REASON_KEY } from '../auth/idle'
-import { displayName, loadMe, selectTenant, session, tenants } from '../store/session'
+import { displayName, loadMe, selectTenant, session, sharedVehicles, tenants } from '../store/session'
+import type { SharedVehicle } from '../api/types'
 import { ROLE_DESCRIPTIONS } from '../lib/roles'
 
 const route = useRoute()
@@ -41,6 +42,10 @@ async function start() {
 function choose(slug: string) {
   if (selectTenant(slug)) void router.replace(returnTo.value)
 }
+/** Geteiltes Fahrzeug: Fahrzeug-Scope des fremden Fahrzeugbuchs, direkt aufs Fahrzeug (ausser expliziter Rücksprung) */
+function chooseShared(s: SharedVehicle) {
+  if (selectTenant(s.tenant)) void router.replace(route.query.returnTo ? returnTo.value : `/fahrzeuge/${encodeURIComponent(s.vehicle_id)}`)
+}
 
 onMounted(async () => {
   if (!authState.user) return
@@ -50,7 +55,9 @@ onMounted(async () => {
     return
   }
   // Nur ein Fahrzeugbuch oder bereits gewählt und kein Wechselwunsch → direkt weiter
-  if (route.query.wechseln === undefined && tenants.value.length === 1) choose(tenants.value[0]!.slug)
+  const only = tenants.value.length + sharedVehicles.value.length === 1
+  if (route.query.wechseln === undefined && only && tenants.value.length === 1) choose(tenants.value[0]!.slug)
+  else if (route.query.wechseln === undefined && only) chooseShared(sharedVehicles.value[0]!)
   else if (route.query.wechseln === undefined && route.query.returnTo && session.tenant) void router.replace(returnTo.value)
 })
 </script>
@@ -84,8 +91,8 @@ onMounted(async () => {
         </AlertBox>
         <template v-else-if="session.me">
           <p class="mt-2">Angemeldet als <strong>{{ displayName }}</strong>.</p>
-          <AlertBox v-if="!tenants.length" kind="warn" title="Kein Fahrzeugbuch zugewiesen">
-            <p>Bitte wende dich an die Verwaltung deines Fahrzeugbuchs.</p>
+          <AlertBox v-if="!tenants.length && !sharedVehicles.length" kind="warn" title="Kein Fahrzeugbuch zugewiesen">
+            <p>Bitte wende dich an die Verwaltung deines Fahrzeugbuchs oder lass dir ein Fahrzeug per QR-Code teilen.</p>
           </AlertBox>
           <template v-else>
             <h2 class="mt-2">Fahrzeugbuch wählen</h2>
@@ -95,6 +102,14 @@ onMounted(async () => {
                   <Icon name="database" />
                   <strong>{{ t.name || t.slug }}<span class="cell-sub">{{ ROLE_DESCRIPTIONS[t.role] }}</span></strong>
                   <RoleBadge :role="t.role" />
+                  <Icon name="chevronRight" />
+                </button>
+              </li>
+              <li v-for="s in sharedVehicles" :key="`${s.tenant}:${s.vehicle_id}`">
+                <button type="button" class="tenant-btn" @click="chooseShared(s)">
+                  <Icon name="car" />
+                  <strong>Geteilt: {{ s.vehicle_name }}<span class="cell-sub">Fahrzeugbuch {{ s.tenant_name || s.tenant }} · nur dieses Fahrzeug</span></strong>
+                  <RoleBadge :role="s.role" />
                   <Icon name="chevronRight" />
                 </button>
               </li>

@@ -4,6 +4,10 @@
 // Teststeuerung: POST /__mock/reset, POST /__mock/config {members501, rate429, tokenTtl, dropResponseOnce}, POST /__mock/expire-tokens
 // dropResponseOnce: nächsten POST /sync anwenden, aber die Verbindung ohne Antwort schliessen (verlorene Antwort)
 // failUploadOnce: nächster PUT …/attachments/{id}/blob antwortet 503 (Upload erneut versuchen)
+// POST /__mock/expire-invites: alle Einladungen als abgelaufen markieren (Fehlerfall «abgelaufen»)
+// Fahrzeug teilen (docs/FAHRZEUG-TEILEN.md): Einladungen/Freigaben, /api/invites/{token}, Fahrzeug-Scope für Nutzer
+// ohne Mitgliedschaft (Filter /changes, fremde Fahrten maskiert, Sync-Regeln, 403 für Mandantenbereiche).
+// Einladungslink: PUBLIC_URL (Env) bzw. Origin der Anfrage (der Server nimmt PUBLIC_URL, Default https://www.odovio.ch).
 // --seed large: Lasttest-Bestand (Mandant «privat»: 3 Fahrzeuge × 30k Fahrten, 5k Tankvorgänge, > 90k Journal-Einträge).
 // --static: liefert vorkomprimierte Varianten (<datei>.br/.gz aus scripts/compress.mjs) bei passendem Accept-Encoding.
 import { createServer } from 'node:http'
@@ -33,7 +37,9 @@ const APP_CLIENT = 'fahrzeugbuch-ios'
 let tenants = build()
 // Seitengrösse /changes: Demo klein (Paging wird getestet), grosser Bestand wie der Server (CHANGES_MAX 5000)
 let cfg = { members501: false, rate429: null, dropResponseOnce: false, failUploadOnce: false, tokenTtl: Number(process.env.MOCK_TOKEN_TTL ?? 300), pageMax: Number(process.env.MOCK_PAGE_MAX ?? (SEED === 'large' ? 5000 : 400)) }
+const PUBLIC_URL = process.env.PUBLIC_URL ?? null
 const codes = new Map() // code -> {user, client_id, challenge, redirect_uri, nonce}
+const inviteFails = new Map() // sub -> [Zeitpunkte fehlgeschlagener Einladungs-Abrufe] (Brute-Force-Schutz)
 const tokens = new Map() // access -> {user, azp, exp}
 const refreshTokens = new Map() // refresh -> {user, azp}
 
@@ -41,6 +47,7 @@ function reset() {
   // grosser Bestand: nur Steuerung zurücksetzen (Neuaufbau dauert Sekunden; Perf-Tests schreiben nicht)
   if (SEED !== 'large') tenants = build()
   cfg = { ...cfg, members501: false, rate429: null, dropResponseOnce: false, failUploadOnce: false }
+  inviteFails.clear()
   for (const u of Object.values(USERS)) u.tenants = { ...ORIGINAL_TENANTS[u.username] }
 }
 const ORIGINAL_TENANTS = Object.fromEntries(Object.values(USERS).map((u) => [u.username, { ...u.tenants }]))
@@ -110,8 +117,9 @@ function loginPage(q) {
   const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'nonce', 'scope', 'response_type']
     .map((k) => `<input type="hidden" name="${k}" value="${String(q.get(k) ?? '').replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c])}">`)
     .join('')
+  const shared = (u) => Object.values(tenants).flatMap((t) => activeShares(t).filter((x) => x.user_sub === u.sub).map((x) => `geteilt: ${t.get('vehicle', x.vehicle_id)?.name ?? '?'} (${t.slug}): ${x.role}`))
   const users = Object.values(USERS)
-    .map((u) => `<button type="submit" name="user" value="${u.username}" data-user="${u.username}">${u.name} <small>(${Object.entries(u.tenants).map(([s, r]) => `${s}: ${r}`).join(', ') || 'kein Fahrzeugbuch'})</small></button>`)
+    .map((u) => `<button type="submit" name="user" value="${u.username}" data-user="${u.username}">${u.name} <small>(${[...Object.entries(u.tenants).map(([s, r]) => `${s}: ${r}`), ...shared(u)].join(', ') || 'kein Fahrzeugbuch'})</small></button>`)
     .join('')
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Mock-Keycloak – Anmeldung</title></head><body>
 <h1>Mock-Keycloak</h1><p>Demo-Benutzer wählen:</p><form method="post" action="${REALM}/protocol/openid-connect/login">${hidden}${users}</form></body></html>`
@@ -192,6 +200,37 @@ function out(entity, row, role) {
   const { last_seq: _l, ...rest } = row
   return role === 'read' ? mask(entity, rest) : rest
 }
+
+// ---------- Fahrzeug teilen ----------
+const activeShares = (t) => t.shares.filter((x) => !x.revoked_at)
+/** Fremde Fahrten im Fahrzeug-Scope: nur Fahrer, Zeit, km-Stände (Vertrag docs/FAHRZEUG-TEILEN.md) */
+const TRIP_FOREIGN_NULL = ['purpose', 'customer_id', 'customer_name', 'start_label', 'end_label', 'start_place_id', 'end_place_id', 'note', 'suggestion_category',
+  'suggestion_purpose', 'suggestion_customer_id', 'suggestion_confidence', 'suggestion_reason', 'suggestion_source', 'track_hash', 'split_of', 'storno_reason', 'correction_reason']
+function maskForeign(d) {
+  const o = { ...d }
+  for (const k of TRIP_FOREIGN_NULL) if (k in o) o[k] = null
+  return o
+}
+/** Objekttypen im Fahrzeug-Scope (/changes) bzw. per Sync schreibbar */
+const SCOPE_ENTITIES = new Set(['vehicle', 'trip', 'fuel', 'odometer', 'maintenance', 'maintenance_item', 'maintenance_material', 'attachment', 'trip_period'])
+const SCOPE_SYNC = new Set(['trip', 'fuel', 'odometer', 'maintenance', 'maintenance_item', 'maintenance_material', 'attachment'])
+/** Fahrzeug eines Datensatzes (direkt oder über Tankvorgang/Wartung). */
+function vehicleOfRow(t, entity, row) {
+  if (!row) return null
+  if (entity === 'vehicle') return row.id
+  if (row.vehicle_id) return row.vehicle_id
+  if (row.maintenance_id) return t.get('maintenance', row.maintenance_id)?.vehicle_id ?? null
+  if (row.fuel_id) return t.get('fuel', row.fuel_id)?.vehicle_id ?? null
+  return null
+}
+const inScope = (t, acc, entity, row) => SCOPE_ENTITIES.has(entity) && acc.scope.has(vehicleOfRow(t, entity, row))
+/** Ausgabe je Zugriff: Leserolle maskiert Privatfahrten, Fahrzeug-Scope zusätzlich fremde Fahrten. */
+function view(entity, row, role, acc) {
+  const o = out(entity, row, role)
+  return acc.scope && entity === 'trip' && row.driver_sub !== acc.sub ? maskForeign(o) : o
+}
+const sha256 = (s) => createHash('sha256').update(s).digest('hex')
+const inviteOpen = (i, now = Date.now()) => !i.used_at && !i.revoked_at && Date.parse(i.expires_at) > now
 
 const tripKm = (t) => (t.km_start !== null && t.km_end !== null ? t.km_end - t.km_start : (t.distance_route ?? t.distance_gps ?? 0))
 const needsReview = (t) => !['confirmed', 'locked'].includes(t.status) || t.category === 'unknown'
@@ -404,12 +443,24 @@ const REQUIRED = {
   maintenance_item: ['maintenance_id', 'label'], maintenance_material: ['maintenance_id', 'name', 'quantity'], material_article: ['name'], customer: ['name'],
   place: ['name', 'kind'], trip: ['vehicle_id', 'start_at'], purpose_rule: ['result_category'], tax_param: ['year', 'scope', 'key', 'value'], attachment: ['kind', 'sha256', 'mime', 'size'],
 }
-function applyOp(t, user, azp, op) {
+function applyOp(t, user, azp, op, acc) {
   const base = { op_id: op.op_id, entity: op.entity, id: op.id }
   const reject = (error) => ({ ...base, status: 'rejected', error })
   if (!(op.entity in ENTITY_KEYS)) return reject('Unbekannter Objekttyp')
   if (op.entity === 'trip_period') return reject('trip_period wird nur vom Server geschrieben')
   if (op.entity === 'tax_param' && azp !== WEB_CLIENT) return reject('Verwaltung nur im Webfrontend')
+  if (acc.scope) {
+    // Fahrzeug-Scope: nur Fahrzeugdaten der freigegebenen Fahrzeuge, Rolle je Freigabe, nur eigene Fahrten
+    if (!SCOPE_SYNC.has(op.entity)) return reject('Im geteilten Fahrzeug nicht erlaubt')
+    const prev = t.get(op.entity, op.id)
+    const vids = [prev ? vehicleOfRow(t, op.entity, prev) : null, op.action === 'delete' ? null : vehicleOfRow(t, op.entity, op.data ?? {})].filter((x) => x !== null)
+    if (!vids.length || vids.some((vid) => !acc.scope.has(vid))) return reject('Fahrzeug nicht freigegeben')
+    if (vids.some((vid) => acc.scope.get(vid) !== 'write')) return reject('Nur Lesezugriff auf dieses Fahrzeug')
+    if (op.entity === 'trip') {
+      if (prev && prev.driver_sub !== user.sub) return reject('Fremde Fahrt: nur eigene Fahrten ändern oder stornieren')
+      if (op.action !== 'delete') op.data = { ...op.data, driver_sub: user.sub, driver_name: user.name }
+    }
+  }
   const dup = t.revisions.find((r) => r.op_id === op.op_id)
   if (dup) return { ...base, status: 'duplicate', version: t.get(op.entity, op.id)?.version }
   const existing = t.get(op.entity, op.id)
@@ -461,18 +512,6 @@ async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent) // api, t, slug, ...
   const q = url.searchParams
 
-  if (url.pathname === '/api/me') {
-    return json(res, 200, { sub: user.sub, name: user.name, display_name: user.name, tenants: Object.entries(user.tenants).sort().map(([slug, role]) => ({ slug, role })) })
-  }
-  if (parts[1] !== 't' || !parts[2]) return fail(res, 404, 'Nicht gefunden')
-  const slug = parts[2]
-  const role = user.tenants[slug]
-  if (!role) return fail(res, 403, `Kein Zugriff auf Mandant ${slug}`)
-  const t = tenants[slug]
-  if (!t) return fail(res, 404, 'Mandant nicht gefunden')
-  const rest = parts.slice(3)
-  const route = rest.join('/')
-  const write = role === 'write' || role === 'admin'
   const rateLimited = (name) => {
     if (cfg.rate429 === name || cfg.rate429 === '*') {
       cfg.rate429 = null
@@ -482,6 +521,70 @@ async function api(req, res, url) {
     return false
   }
 
+  if (url.pathname === '/api/me') {
+    const shared = Object.values(tenants).flatMap((t) =>
+      activeShares(t)
+        .filter((x) => x.user_sub === user.sub)
+        .map((x) => ({ x, v: t.get('vehicle', x.vehicle_id) }))
+        .filter(({ v }) => v && !v.deleted)
+        .map(({ x, v }) => ({ tenant: t.slug, tenant_name: t.name, vehicle_id: v.id, vehicle_name: v.name, role: x.role })),
+    )
+    return json(res, 200, { sub: user.sub, name: user.name, display_name: user.name, tenants: Object.entries(user.tenants).sort().map(([slug, role]) => ({ slug, role })), shared_vehicles: shared })
+  }
+  if (parts[1] === 'invites' && parts[2] && (parts.length === 3 || (parts.length === 4 && parts[3] === 'accept'))) {
+    // Einladung ansehen/annehmen (beliebiger angemeldeter Nutzer); Fehlversuche wie Login-Fehler begrenzt
+    if (rateLimited('invite')) return
+    const now = Date.now()
+    const recent = (inviteFails.get(user.sub) ?? []).filter((x) => now - x < 600_000)
+    inviteFails.set(user.sub, recent)
+    if (recent.length >= 10) return fail(res, 429, 'Zu viele ungültige Einladungen – bitte später erneut versuchen', { 'Retry-After': '600' })
+    const hash = sha256(parts[2])
+    let t = null
+    let inv = null
+    for (const x of Object.values(tenants)) {
+      const hit = x.invites.find((i) => i.token_hash === hash)
+      if (hit) [t, inv] = [x, hit]
+    }
+    const v = inv ? t.get('vehicle', inv.vehicle_id) : null
+    if (!inv || !inviteOpen(inv, now) || !v || v.deleted) {
+      recent.push(now)
+      return fail(res, 404, 'Einladung ungültig oder abgelaufen')
+    }
+    const member = Boolean(user.tenants[t.slug])
+    const mine = activeShares(t).find((x) => x.vehicle_id === v.id && x.user_sub === user.sub)
+    if (parts.length === 3 && req.method === 'GET') {
+      return json(res, 200, { tenant: { slug: t.slug, name: t.name }, vehicle: { id: v.id, name: v.name, plate: v.plate }, role: inv.role, expires_at: inv.expires_at, already: member ? 'member' : mine ? 'shared' : null })
+    }
+    if (parts.length === 4 && req.method === 'POST') {
+      if (member) return fail(res, 409, 'Bereits Mitglied dieses Fahrzeugbuchs')
+      const at = new Date().toISOString()
+      if (mine) mine.role = inv.role
+      else t.shares.push({ id: randomUUID(), vehicle_id: v.id, user_sub: user.sub, user_name: user.name, role: inv.role, created_by: inv.created_by, created_at: at, revoked_at: null })
+      Object.assign(inv, { used_at: at, used_by: user.sub })
+      return json(res, 200, { tenant: t.slug, vehicle_id: v.id, role: inv.role })
+    }
+    return fail(res, 405, 'Methode nicht erlaubt')
+  }
+  if (parts[1] !== 't' || !parts[2]) return fail(res, 404, 'Nicht gefunden')
+  const slug = parts[2]
+  const t = tenants[slug]
+  let role = user.tenants[slug]
+  // Fahrzeug-Scope: ohne Mitgliedschaft nur über aktive Freigaben (Rolle je Fahrzeug); Entzug wirkt sofort
+  const acc = { sub: user.sub, scope: null }
+  if (!role && t) {
+    const mine = activeShares(t).filter((x) => x.user_sub === user.sub)
+    if (mine.length) {
+      acc.scope = new Map(mine.map((x) => [x.vehicle_id, x.role]))
+      role = mine.some((x) => x.role === 'write') ? 'write' : 'read'
+    }
+  }
+  if (!role) return fail(res, 403, `Kein Zugriff auf Mandant ${slug}`)
+  if (!t) return fail(res, 404, 'Mandant nicht gefunden')
+  const rest = parts.slice(3)
+  const route = rest.join('/')
+  const write = role === 'write' || role === 'admin'
+  const notInScope = () => fail(res, 403, 'Im geteilten Fahrzeug nicht verfügbar')
+
   if (route === 'changes' && req.method === 'GET') {
     if (rateLimited('changes')) return
     const since = Number(q.get('since') ?? 0)
@@ -490,14 +593,15 @@ async function api(req, res, url) {
     const hasMore = rows.length > limit
     const page = rows.slice(0, limit)
     const body = { cursor: hasMore ? page.at(-1)[0] : t.seq, has_more: hasMore, ...Object.fromEntries(Object.values(ENTITY_KEYS).map((k) => [k, []])) }
-    for (const [, entity, r] of page) body[ENTITY_KEYS[entity]].push(out(entity, r, role))
+    // Fahrzeug-Scope: nur Zeilen der freigegebenen Fahrzeuge (Cursor bleibt die Mandanten-Seq, gefilterte Zeilen fehlen)
+    for (const [, entity, r] of page) if (!acc.scope || inScope(t, acc, entity, r)) body[ENTITY_KEYS[entity]].push(view(entity, r, role, acc))
     return json(res, 200, body)
   }
   if (route === 'sync' && req.method === 'POST') {
     if (!write) return fail(res, 403, 'Nur Lesezugriff auf diesen Mandanten')
     if (rateLimited('sync')) return
     const body = await readBody(req)
-    const results = (body.ops ?? []).map((op) => applyOp(t, user, tok.azp, op))
+    const results = (body.ops ?? []).map((op) => applyOp(t, user, tok.azp, op, acc))
     if (cfg.dropResponseOnce) {
       // angewendet, aber die Antwort bricht nach den Headern ab: der Client sieht nur einen Netzwerkfehler.
       // (Ein Abbruch ganz ohne Antwort würde Chromium auf einer Keep-alive-Verbindung still wiederholen lassen.)
@@ -510,8 +614,51 @@ async function api(req, res, url) {
   }
   if (rest[0] === 'vehicles' && rest[1]) {
     const v = t.get('vehicle', rest[1])
-    if (!v) return fail(res, 404, 'Fahrzeug nicht gefunden')
+    if (!v || (acc.scope && !acc.scope.has(v.id))) return fail(res, 404, 'Fahrzeug nicht gefunden')
     const sub = rest.slice(2).join('/')
+    if (sub === 'shares/me' && req.method === 'DELETE') {
+      // eigene Freigabe aufgeben
+      const mine = activeShares(t).find((x) => x.vehicle_id === v.id && x.user_sub === user.sub)
+      if (!mine) return fail(res, 404, 'Keine Freigabe für dieses Fahrzeug')
+      mine.revoked_at = new Date().toISOString()
+      return send(res, 204, '')
+    }
+    if (rest[2] === 'invites' || rest[2] === 'shares') {
+      // Einladungen/Freigaben verwalten: nur Verwalter (Mitglied mit admin)
+      if (acc.scope || role !== 'admin') return fail(res, 403, 'Nur Verwalter können Fahrzeuge teilen')
+      const now = Date.now()
+      if (sub === 'invites' && req.method === 'POST') {
+        const body = await readBody(req)
+        if (!['write', 'read'].includes(body.role)) return fail(res, 422, 'role: write oder read erwartet')
+        const days = body.days ?? 7
+        if (!Number.isInteger(days) || days < 1 || days > 7) return fail(res, 422, 'days: 1 bis 7 Tage')
+        const token = b64url(randomBytes(32))
+        const inv = { id: randomUUID(), vehicle_id: v.id, token_hash: sha256(token), role: body.role, created_by: user.sub, created_by_name: user.name, created_at: new Date(now).toISOString(), expires_at: new Date(now + days * 86_400_000).toISOString(), used_at: null, used_by: null, revoked_at: null }
+        t.invites.push(inv)
+        return json(res, 201, { id: inv.id, token, url: `${PUBLIC_URL ?? originOf(req)}/einladung/${token}`, role: inv.role, expires_at: inv.expires_at, vehicle: { id: v.id, name: v.name, plate: v.plate } })
+      }
+      if (sub === 'invites' && req.method === 'GET') {
+        return json(res, 200, t.invites.filter((i) => i.vehicle_id === v.id && inviteOpen(i, now)).map((i) => ({ id: i.id, role: i.role, created_at: i.created_at, expires_at: i.expires_at, created_by: i.created_by_name })))
+      }
+      if (rest[2] === 'invites' && rest[3] && req.method === 'DELETE') {
+        const inv = t.invites.find((i) => i.id === rest[3] && i.vehicle_id === v.id && inviteOpen(i, now))
+        if (!inv) return fail(res, 404, 'Einladung nicht gefunden')
+        inv.revoked_at = new Date(now).toISOString()
+        return send(res, 204, '')
+      }
+      if (sub === 'shares' && req.method === 'GET') {
+        return json(res, 200, activeShares(t).filter((x) => x.vehicle_id === v.id).map((x) => ({ id: x.id, user_name: x.user_name, role: x.role, created_at: x.created_at })))
+      }
+      if (rest[2] === 'shares' && rest[3] && req.method === 'DELETE') {
+        const share = activeShares(t).find((x) => x.id === rest[3] && x.vehicle_id === v.id)
+        if (!share) return fail(res, 404, 'Freigabe nicht gefunden')
+        share.revoked_at = new Date(now).toISOString()
+        return send(res, 204, '')
+      }
+      return fail(res, 404, 'Nicht gefunden')
+    }
+    // Monatsabschluss und Steuer/Jahresbericht gehören dem Fahrzeugbuch, nicht dem Fahrzeug-Scope
+    if (acc.scope && (sub === 'trips/check' || rest[2] === 'periods' || sub === 'year-report' || sub === 'year-report.pdf')) return notInScope()
     if (sub === 'stats') return json(res, 200, stats(t, v))
     if (sub === 'trips/check') {
       const m = q.get('month') ?? ''
@@ -548,7 +695,7 @@ async function api(req, res, url) {
     }
     if (sub === 'trips.csv') {
       if ((new Date(to) - new Date(from)) / 86400000 >= 366) return fail(res, 422, 'Zeitraum zu lang (max. 366 Tage)')
-      const rows = sortTrips(t.list('trip').filter((x) => x.vehicle_id === v.id && !x.deleted && x.start_at.slice(0, 10) >= from && x.start_at.slice(0, 10) <= to)).map((x) => out('trip', x, role))
+      const rows = sortTrips(t.list('trip').filter((x) => x.vehicle_id === v.id && !x.deleted && x.start_at.slice(0, 10) >= from && x.start_at.slice(0, 10) <= to)).map((x) => view('trip', x, role, acc))
       const csv = ['Datum;Start;Ziel;Kategorie;Zweck;km Beginn;km Ende', ...rows.map((x) => [x.start_at, x.start_label ?? '', x.end_label ?? '', x.category, x.purpose ?? '', x.km_start, x.km_end].join(';'))].join('\n')
       return send(res, 200, `\ufeff${csv}\n`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': disposition(`Fahrten_${v.name}_${from}_${to}.csv`) })
     }
@@ -558,11 +705,14 @@ async function api(req, res, url) {
     }
     return fail(res, 404, 'Nicht gefunden')
   }
+  // Fahrzeug-Scope: ausser Belegen und Verlauf (je Datensatz geprüft) keine Mandantenbereiche
+  if (acc.scope && !(rest[0] === 'attachments' || rest[0] === 'history')) return notInScope()
   if (rest[0] === 'attachments' && rest[2] === 'blob' && req.method === 'PUT') {
     // wie server/app/main.put_attachment_blob: Metadaten zuerst, Typ/Magic Bytes/Grösse/Prüfsumme müssen passen
     if (!write) return fail(res, 403, 'Nur Lesezugriff auf diesen Mandanten')
     const a = t.get('attachment', rest[1])
-    if (!a) return fail(res, 404, 'Beleg nicht gefunden')
+    if (!a || (acc.scope && !inScope(t, acc, 'attachment', a))) return fail(res, 404, 'Beleg nicht gefunden')
+    if (acc.scope && acc.scope.get(vehicleOfRow(t, 'attachment', a)) !== 'write') return fail(res, 403, 'Nur Lesezugriff auf dieses Fahrzeug')
     const body = await readRaw(req)
     if (!body) return fail(res, 413, 'Anfrage zu gross')
     if (cfg.failUploadOnce) {
@@ -581,7 +731,7 @@ async function api(req, res, url) {
   }
   if (rest[0] === 'attachments' && rest[2] === 'blob' && req.method === 'GET') {
     const a = t.get('attachment', rest[1])
-    if (!a) return fail(res, 404, 'Beleg nicht gefunden')
+    if (!a || (acc.scope && !inScope(t, acc, 'attachment', a))) return fail(res, 404, 'Beleg nicht gefunden')
     const file = t.blobs.get(a.id)
     if (!file) return fail(res, 404, 'Datei nicht vorhanden')
     const body = Buffer.isBuffer(file) ? file : await readFile(join(here, 'assets', file))
@@ -591,8 +741,14 @@ async function api(req, res, url) {
     if (!(rest[1] in ENTITY_KEYS)) return fail(res, 404, 'Unbekannter Objekttyp')
     const revs = t.revisions.filter((r) => r.entity === rest[1] && r.entity_id === rest[2])
     const obj = t.get(rest[1], rest[2])
+    // Fahrzeug-Scope: nur Datensätze der freigegebenen Fahrzeuge, fremde Fahrten maskiert (alle Revisionen)
+    if (acc.scope && (!obj || !inScope(t, acc, rest[1], obj))) return fail(res, 404, 'Nicht gefunden')
+    const foreign = Boolean(acc.scope) && rest[1] === 'trip' && obj.driver_sub !== user.sub
     const force = role === 'read' && obj && isPrivate(rest[1], obj)
-    return json(res, 200, revs.map(({ op_id: _o, ...r }) => ({ ...r, data: role === 'read' ? mask(r.entity, r.data, force) : r.data })))
+    return json(res, 200, revs.map(({ op_id: _o, ...r }) => {
+      const d = role === 'read' ? mask(r.entity, r.data, force) : r.data
+      return { ...r, data: foreign ? maskForeign(d) : d }
+    }))
   }
   if (route === 'audit/verify') {
     if (rateLimited('verify')) return
@@ -724,6 +880,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/__mock/reset') reset()
       else if (url.pathname === '/__mock/config') cfg = { ...cfg, ...body }
       else if (url.pathname === '/__mock/expire-tokens') for (const v of tokens.values()) v.exp = 0
+      else if (url.pathname === '/__mock/expire-invites') for (const t of Object.values(tenants)) for (const i of t.invites) i.expires_at = new Date(Date.now() - 1000).toISOString()
       return json(res, 200, { ok: true, cfg })
     }
     if (url.pathname === '/auth/config') {

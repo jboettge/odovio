@@ -7,7 +7,7 @@ import EmptyState from '../components/EmptyState.vue'
 import AlertBox from '../components/AlertBox.vue'
 import ActivityFeed from '../components/ActivityFeed.vue'
 import { dataState, stats, tick, vehiclesByName } from '../store/data'
-import { role, session, tenantName } from '../store/session'
+import { role, scoped, session, tenantName } from '../store/session'
 import { endpoints } from '../api/endpoints'
 import type { ActivityItem, Stats } from '../api/types'
 import { ApiError } from '../api/client'
@@ -60,8 +60,9 @@ function fact(id: string, fn: (s: Stats) => string): string {
 }
 
 const activityRes = useAsync(
-  () => ({ tenant: session.tenant, at: dataState.loadedAt }),
-  async (a, signal): Promise<ActivityItem[]> => (a.tenant ? (await endpoints.activity(a.tenant, 8, null, signal)).items : []),
+  () => ({ tenant: session.tenant, at: dataState.loadedAt, scoped: scoped.value }),
+  // Aktivität des Fahrzeugbuchs ist im Fahrzeug-Scope (geteilte Fahrzeuge) nicht freigegeben
+  async (a, signal): Promise<ActivityItem[]> => (a.tenant && !a.scoped ? (await endpoints.activity(a.tenant, 8, null, signal)).items : []),
   [] as ActivityItem[],
 )
 const activity = activityRes.data
@@ -85,8 +86,8 @@ const totals = computed(() => {
 </script>
 
 <template>
-  <PageHeader title="Übersicht" :subtitle="`Fahrzeugbuch ${tenantName}`">
-    <RouterLink v-if="canWrite(role)" to="/stammdaten/fahrzeuge" class="btn"><Icon name="plus" size="sm" />Fahrzeug erfassen</RouterLink>
+  <PageHeader title="Übersicht" :subtitle="scoped ? `Geteilte Fahrzeuge aus dem Fahrzeugbuch ${tenantName}` : `Fahrzeugbuch ${tenantName}`">
+    <RouterLink v-if="canWrite(role) && !scoped" to="/stammdaten/fahrzeuge" class="btn"><Icon name="plus" size="sm" />Fahrzeug erfassen</RouterLink>
   </PageHeader>
 
   <Loading v-if="!dataState.loaded && dataState.loading" text="Fahrzeugbuch wird geladen …" />
@@ -150,7 +151,7 @@ const totals = computed(() => {
       </RouterLink>
     </div>
 
-    <section class="card mt-3" aria-labelledby="dash-activity">
+    <section v-if="!scoped" class="card mt-3" aria-labelledby="dash-activity">
       <div class="card-header">
         <h2 id="dash-activity">Letzte Aktivität</h2>
         <div class="actions"><RouterLink to="/aktivitaet" class="btn btn-sm btn-ghost">Alle anzeigen<Icon name="chevronRight" size="sm" /></RouterLink></div>
