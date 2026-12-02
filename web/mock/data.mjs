@@ -309,7 +309,8 @@ function simulate({ vehicle, driver, from, today, tripsFrom, rand, places, custo
   const initialKm = offset
 
   // Laufender Monat: die letzten 4 Fahrten unbestätigt, 2 davon mit geschätztem km-Stand
-  const curTrips = events.filter((e) => e.kind === 'trip' && monthOf(e.row.start_at) === cur)
+  // (am Monatsanfang auch aus dem Vormonat, der noch nicht abgeschlossen ist – sonst hinge die Demo vom Datum ab)
+  const curTrips = events.filter((e) => e.kind === 'trip' && monthOf(e.row.start_at) >= prevMonth)
   const open = curTrips.slice(-4)
   for (const [i, e] of open.entries()) {
     e.row.status = e.row.category === 'commute' && i > 0 ? 'suggested' : 'draft'
@@ -586,8 +587,8 @@ export function buildLarge(now = new Date(), { tripsPerVehicle = 30_000, fuelTot
         ev(at(day, 12, 0), 'maintenance_item', { id: did(12), maintenance_id: mid, label: 'Motoröl gewechselt', done: true, position: 0 })
       }
     }
-    // laufender Monat: die letzten 4 Fahrten offen
-    const open = monthTrips.get(cur) ?? []
+    // die letzten 4 Fahrten offen (laufender bzw. am Monatsanfang auch Vormonat – beide nicht abgeschlossen)
+    const open = [...(monthTrips.get(prevMonth) ?? []), ...(monthTrips.get(cur) ?? [])]
     for (const row of open.slice(-4)) {
       row.status = 'suggested'
     }
