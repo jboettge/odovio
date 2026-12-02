@@ -119,10 +119,11 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   (`completeUntilFirstUserAuthentication`). Protokolliert: App-Start (Vorder-/Hintergrund, Automatik,
   Standort-/Bewegungsberechtigung, gesperrt/vor erster Entsperrung), aktive Weck-Auslöser, jedes Weck-Ereignis
   mit Bewegungs-Zusammenfassung und Entscheid, Audio-Route (Typ + Name, ohne Kennungen) und Geräte-Abgleich,
-  jeden Abbruchgrund (Automatik aus, vorherige Fahrt wird abgeschlossen, kein Fahrzeugbuch, keine
-  Schreibberechtigung, kein Fahrzeug, Fahrt eben beendet, Aufzeichnung läuft bereits), Bereitschaft,
-  Fahrzeugwahl, Start, erster GPS-Fix, Stopp-Signale, verworfene zu kurze Fahrten. **Keine Koordinaten, Orte
-  oder Adressen.**
+  jeden Abbruchgrund (Automatik aus, kein Fahrzeugbuch, keine Schreibberechtigung, kein Fahrzeug, Fahrt eben
+  beendet – Prüfung nach der Pause nachgeholt, Aufzeichnung läuft bereits), Bereitschaft, Fahrzeugwahl, Start,
+  erster GPS-Fix, Stopp-Signale, verworfene zu kurze Fahrten, Abschluss (beendet/zurückgestellt, eingereiht,
+  gestartet, Entwurf gespeichert inkl. km-Schätzung, fertig) und Anreicherung (ergänzt, übersprungen,
+  nachgeholt). **Keine Koordinaten, Orte oder Adressen** (nur Zeiten und km).
 - HFP über `availableInputs` bewusst nicht: verlangt die Kategorie `playAndRecord` (Mikrofon-Session der App,
   kann die Wiedergabe anderer Apps beeinflussen) – stattdessen Kurzbefehl.
 - Datenschutz: `currentRoute` braucht keine Berechtigung und keinen Usage-String (kein CoreBluetooth); keine neue
@@ -136,6 +137,33 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   kein Auto, obwohl verbunden → Kurzbefehle «Auto verbunden»/«Auto getrennt» einrichten und erneut testen.
   Weiter: CarPlay kabelgebunden/kabellos (`.carAudio`), Tankstopp < 2 min und > 2 min, App im Vordergrund und
   Bluetooth verbindet erst nach dem Losfahren.
+
+## Folgefahrten: ein Abschluss blockiert nie eine neue Fahrt (Korrektur nach TestFlight 0.3.0)
+
+- Fehler 0.3.0: «Es wird nur eine Fahrt erkannt; Folgefahrten fehlen, solange die erste nicht bestätigt ist.»
+  Ursache war nicht die Bestätigung, sondern der **Abschluss**: `stop()` wartete auf Strassendistanz, Adressen
+  und LLM-Vorschlag (Netz) mit nur ~30 s Hintergrundzeit. iOS suspendierte die App mitten im Netzaufruf,
+  `isFinishing` blieb `true`, bis die App wieder lief (meist erst beim Öffnen zum Bestätigen) – jeder
+  Start in dieser Zeit wurde mit «die vorherige Fahrt wird noch abgeschlossen» verworfen und nie nachgeholt.
+- Neu: Beim Stopp wird die Aufzeichnung sofort nach `Tracks/Parked/` verschoben, `active.json` ist frei – eine
+  neue Fahrt darf parallel beginnen. Der **Entwurf** wird nur mit lokalen Daten gespeichert (Orte aus der
+  Ortsliste, Wohnort-Schutz, km-Schätzung ab dem Ende der vorherigen – auch unbestätigten – Fahrt, Vorschlag
+  aus Regel/Kalender/Muster), dann folgt die Mitteilung (je Fahrt eine, Gruppe `fzb-trip`). Die
+  **Anreicherung** (Strassendistanz, Adressen, LLM) aktualisiert danach denselben Entwurf – nur solange der
+  Nutzer nichts geändert hat. Fällt sie aus (Hintergrund, offline), holt die App sie beim nächsten Öffnen nach
+  (Entwürfe ohne Start/Ziel der letzten 14 Tage; höchstens alle 15 min).
+- Abschluss-Warteschlange seriell in Startreihenfolge (ältere zuerst, auch nach Neustart aus `Parked/`), nie
+  doppelt; Fahrt-ID deterministisch aus Mandant + Fahrzeug + Startzeit (UUID-Format) – eine Wiederholung findet
+  bzw. aktualisiert dieselbe Fahrt (Server: Upsert mit gleicher ID), statt sie zu duplizieren.
+- Weck-Ereignis in der 2-min-Pause nach einem Stopp wird nicht mehr verworfen, sondern nach der Pause mit der
+  Bewegungshistorie nachgeprüft. Das Review hängt während des Bestätigens neu erkannte Fahrten hinten an.
+- Gerätetest: Automatik an, Protokoll löschen → drei kurze Fahrten (je > 0,3 km, > 90 s) mit 3–10 min Pause,
+  App dazwischen **nicht** öffnen, iPhone gesperrt, idealerweise eine Fahrt im Funkloch/Flugmodus beenden.
+  Erwartet: drei Mitteilungen, im Review drei Fahrten in zeitlicher Reihenfolge, km lückenlos (km-Beginn =
+  km-Ende der vorherigen). Protokoll: je Fahrt «Fahrt … beendet …, zurückgestellt», «Abschluss eingereiht/
+  gestartet», «Entwurf gespeichert: … km … geschätzt», «Abschluss fertig», später «Anreicherung: … ergänzt»
+  bzw. nach dem Öffnen «Anreicherung wird nachgeholt» – und nie mehr «die vorherige Fahrt wird noch
+  abgeschlossen». Eine Fahrt während laufender Anreicherung bearbeiten → «Anreicherung verworfen …».
 
 ## Fahrzeug teilen (Servermodus, docs/FAHRZEUG-TEILEN.md)
 

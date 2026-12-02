@@ -53,7 +53,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                                  image: Self.symbol("play.circle.fill")) { [weak self] _ in
             self?.startTrip()
         }
-        start.isEnabled = !recording && !busy && !coordinator.isFinishing
+        // Ein laufender Abschluss der vorherigen Fahrt blockiert keinen neuen Start
+        start.isEnabled = !recording && !busy
         let stop = CPGridButton(titleVariants: ["Fahrt beenden", "Stopp"],
                                 image: Self.symbol("stop.circle.fill")) { [weak self] _ in
             self?.stopTrip()
@@ -65,8 +66,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// Titel als Statuszeile (nur Information, keine Bedienung).
     private func statusTitle() -> String {
         let coordinator = TripCoordinator.shared
-        if coordinator.isFinishing { return "Fahrt wird gespeichert …" }
-        guard coordinator.isRecording else { return "odovio" }
+        guard coordinator.isRecording else { return coordinator.isFinishing ? "Fahrt wird gespeichert …" : "odovio" }
         let km = TripNotifications.kmText(coordinator.liveDistanceKm)
         if let start = coordinator.recordingStartedAt {
             return "Aufzeichnung seit \(Self.timeFormatter.string(from: start)) · \(km)"

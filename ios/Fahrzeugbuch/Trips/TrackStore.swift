@@ -25,7 +25,8 @@ import UIKit
 ///   «keine Aufzeichnung» (`ActiveLoad.unreadable`): nichts löschen, beim Entsperren erneut versuchen. Muss
 ///   vorher eine neue Fahrt beginnen, wird die unlesbare Aufzeichnung unverändert nach `Parked/<id>/` verschoben
 ///   (Umbenennen geht auch gesperrt) und später abgeschlossen. Dorthin kommt auch der erste Teil einer an einer
-///   Lücke geteilten Fahrt, bis er gespeichert ist.
+///   Lücke geteilten Fahrt und jede beendete Fahrt (Stopp), bis ihr Entwurf gespeichert ist – `active.json` ist
+///   damit sofort frei für die nächste Fahrt, auch während der Abschluss noch läuft.
 @MainActor
 final class TrackStore {
     static let trackRetention: TimeInterval = 30 * 86_400
@@ -211,21 +212,37 @@ final class TrackStore {
 
     // MARK: Zurückgestellte Aufzeichnungen (gesperrt bzw. an einer Lücke abgetrennt)
 
-    /// Unlesbare laufende Aufzeichnung unverändert zurückstellen (Umbenennen klappt auch gesperrt), damit eine
-    /// neue Fahrt beginnen kann, ohne sie zu überschreiben.
-    func parkActive() {
-        guard fm.fileExists(atPath: activeURL.path), let dir = newParkedDirectory() else { return }
-        try? fm.moveItem(at: activeURL, to: dir.appending(path: "active.json"))
+    /// Laufende Aufzeichnung unverändert zurückstellen (Umbenennen klappt auch gesperrt): eine unlesbare bzw.
+    /// eine beendete, noch nicht gespeicherte, damit eine neue Fahrt beginnen kann, ohne sie zu überschreiben.
+    /// Rückgabe: Ordner unter `Parked/` (`nil`, wenn nichts verschoben wurde).
+    @discardableResult
+    func parkActive() -> URL? {
+        guard fm.fileExists(atPath: activeURL.path), let dir = newParkedDirectory() else { return nil }
+        do {
+            try fm.moveItem(at: activeURL, to: dir.appending(path: "active.json"))
+        } catch {
+            try? fm.removeItem(at: dir)
+            return nil
+        }
         for url in Self.segmentURLs(in: directory, fm: fm) {
             try? fm.moveItem(at: url, to: dir.appending(path: url.lastPathComponent))
         }
         segmentCounter = 0
+        return dir
     }
 
-    /// Beendete Fahrt (mit `finished`) zurückstellen, bis sie im Store liegt (Teilung an einer Lücke).
-    func park(_ a: ActiveRecording) {
-        guard let dir = newParkedDirectory(), let data = try? Self.encoder.encode(a) else { return }
-        Self.writeRecordingFile(data, to: dir.appending(path: "active.json"))
+    /// Beendete Fahrt (mit `finished`) zurückstellen, bis sie im Store liegt (Stopp, Teilung an einer Lücke).
+    /// Rückgabe: Ordner unter `Parked/` (`nil`, wenn das Schreiben fehlschlug).
+    @discardableResult
+    func park(_ a: ActiveRecording) -> URL? {
+        guard let dir = newParkedDirectory(), let data = try? Self.encoder.encode(a) else { return nil }
+        let url = dir.appending(path: "active.json")
+        Self.writeRecordingFile(data, to: url)
+        guard fm.fileExists(atPath: url.path) else {
+            try? fm.removeItem(at: dir)
+            return nil
+        }
+        return dir
     }
 
     /// Lesbare zurückgestellte Aufzeichnungen (ältere zuerst); gesperrte bleiben liegen.

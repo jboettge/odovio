@@ -181,6 +181,8 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
     private var idleNotified = false
     private var watchStartedAt: Date?
     private var cooldownUntil = Date.distantPast
+    /// Weck-Ereignis in der Pause nach einem Stopp → Prüfung nach der Pause nachholen
+    private var deferredWakeTask: Task<Void, Never>?
     private var lastKnownLocation: CLLocation?
     /// iOS meldet Stillstand (`CLLocationUpdate.isStationary`) seit
     private var stationarySince: Date?
@@ -225,6 +227,7 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
         let wasEnabled = isEnabled
         isEnabled = false
         automotiveSince = nil
+        cancelDeferredWake()
         if !watchingStop { stopMotionUpdates() }
         manager?.stopMonitoringSignificantLocationChanges()
         manager?.stopMonitoringVisits()
@@ -243,6 +246,7 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
     /// Aufzeichnung läuft; `auto == true` → automatischer Stopp, sonst nur Stillstands-Vorschlag.
     func recordingStarted(auto: Bool) {
         automotiveSince = nil
+        cancelDeferredWake()
         watchingStop = true
         stopsAutomatically = auto
         idleNotified = false
@@ -406,7 +410,10 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
             return
         }
         guard Date() >= cooldownUntil else {
-            DetectionLog.shared.add("Geweckt (\(source)): ignoriert, Fahrt eben beendet (Pause \(Int(Self.cooldown)) s)")
+            // Nicht verwerfen: nach der Pause mit der Bewegungshistorie erneut prüfen (Folgefahrt kurz nach dem Stopp)
+            DetectionLog.shared.add("Geweckt (\(source)): Fahrt eben beendet (Pause \(Int(Self.cooldown)) s) – "
+                                    + "Prüfung wird danach nachgeholt")
+            scheduleDeferredWake(source: source)
             return
         }
         guard CMMotionActivityManager.isActivityAvailable(),
@@ -423,6 +430,24 @@ final class TripDetector: NSObject, CLLocationManagerDelegate {
             let failed = error != nil
             Task { @MainActor in self.handleWake(samples, source: source, failed: failed) }
         }
+    }
+
+    /// Weck-Ereignis während der Pause nach einem Stopp: nach der Pause einmal nachholen (die Bewegungshistorie
+    /// der letzten 60 min entscheidet, `MotionWake`). Läuft die App dann nicht, beim nächsten Wecken.
+    private func scheduleDeferredWake(source: String) {
+        guard deferredWakeTask == nil else { return }
+        let delay = max(1, cooldownUntil.timeIntervalSinceNow + 1)
+        deferredWakeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.deferredWakeTask = nil
+            self.wake(source: "\(source), nachgeholt nach der Pause")
+        }
+    }
+
+    private func cancelDeferredWake() {
+        deferredWakeTask?.cancel()
+        deferredWakeTask = nil
     }
 
     private func handleWake(_ samples: [MotionSample], source: String, failed: Bool) {

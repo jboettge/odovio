@@ -31,7 +31,8 @@ final class TripCoordinator {
     private(set) var recordingPrivate = false
     /// "auto" (Automatik) oder "manual" (Knopf/Kurzbefehl)
     private(set) var recordingSource: String?
-    /// Fahrt gestoppt, Entwurf wird gerade erstellt (Geodienste, Vorschlag)
+    /// Beendete Fahrt(en): Entwurf wird gerade gespeichert (nur Anzeige – blockiert nie eine neue Fahrt; die
+    /// Anreicherung mit Geodiensten/Vorschlag läuft danach unabhängig davon)
     private(set) var isFinishing = false
     /// Manuelle Fahrt steht seit 10 min still → UI zeigt „Fahrt beenden?“ (zusätzlich Mitteilung)
     private(set) var stopSuggested = false
@@ -126,7 +127,18 @@ final class TripCoordinator {
     /// Laufende Aufzeichnung gesperrt (Datei vorhanden, aber nicht lesbar) → beim Entsperren fortsetzen (Q1)
     @ObservationIgnored private var activeLocked = false
     @ObservationIgnored private var gapCheckRunning = false
-    @ObservationIgnored private var finishingParked = false
+    /// Abschluss beendeter Aufzeichnungen (Entwurf speichern): seriell, älteste Fahrt zuerst, nie doppelt
+    @ObservationIgnored private var finishQueue = FinishQueue()
+    @ObservationIgnored private var finishJobs: [String: FinishJob] = [:]
+    @ObservationIgnored private var finishWaiters: [String: [CheckedContinuation<Trip?, Never>]] = [:]
+    @ObservationIgnored private var finishRunner: Task<Void, Never>?
+    /// Anreicherung gespeicherter Entwürfe (Strassendistanz, Adressen, Vorschlag): seriell, älteste zuerst
+    @ObservationIgnored private var enrichQueue = FinishQueue()
+    @ObservationIgnored private var enrichJobs: [String: EnrichJob] = [:]
+    @ObservationIgnored private var enrichRunner: Task<Void, Never>?
+    /// Letzter Versuch je Fahrt (Nachholen der Anreicherung, offline nicht im Minutentakt)
+    @ObservationIgnored private var enrichAttempts: [String: Date] = [:]
+    @ObservationIgnored private var lastActivationCatchUp = Date.distantPast
     @ObservationIgnored private var disconnectStopTask: Task<Void, Never>?
     /// Erster GPS-Fix der laufenden Aufzeichnung protokolliert
     @ObservationIgnored private var firstFixLogged = false
@@ -161,7 +173,10 @@ final class TripCoordinator {
         // neue Verbindung meldet kein `.connected`)
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in CarConnectionMonitor.shared.refresh() }
+            Task { @MainActor in
+                CarConnectionMonitor.shared.refresh()
+                TripCoordinator.shared.appBecameActive()
+            }
         }
         // Gesperrte Aufzeichnung (Q1) bzw. zurückgestellte Fahrten nach dem Entsperren abschliessen
         _ = NotificationCenter.default.addObserver(
@@ -216,6 +231,11 @@ final class TripCoordinator {
 
     /// Stoppt die Aufzeichnung, legt den Entwurf im Store an und gibt ihn zurück
     /// (`nil`, wenn nichts lief, eine Auto-Fahrt zu kurz war oder kein Mandant verfügbar ist).
+    ///
+    /// Die beendete Aufzeichnung wird sofort nach `Parked/` verschoben: `active.json` ist frei und eine neue
+    /// Fahrt darf beginnen, während der Abschluss noch läuft. Der Entwurf wird nur mit lokal bekannten Daten
+    /// gespeichert (rasch, auch im Hintergrund); Strassendistanz, Adressen und Vorschlag ergänzt danach die
+    /// Anreicherung (`enrich`) als Aktualisierung desselben Entwurfs.
     func stop() async -> Trip? {
         guard isRecording, var a = active else { return nil }
         let track = recorder.stop()   // Ende = letzter Bewegungspunkt (Q2)
@@ -225,8 +245,15 @@ final class TripCoordinator {
         a.finished = track
         a.points = []
         a.distanceMeters = track.distanceKm * 1000
-        tracks.saveActive(a)   // übersteht ein Beenden der App während der Nachbearbeitung
+        // Zuerst sichern, dann die laufende Ablage freigeben (übersteht ein Beenden der App)
+        let parked = tracks.park(a)
+        if parked != nil {
+            tracks.clearActive()
+        } else {
+            tracks.saveActive(a)   // Zurückstellen fehlgeschlagen: wie bisher in `active.json` (Neustart: resumeIfNeeded)
+        }
         active = nil
+        recordingStore = nil
         isRecording = false
         recordingVehicleId = nil
         recordingStartedAt = nil
@@ -235,15 +262,10 @@ final class TripCoordinator {
         liveDistanceKm = 0
         stopSuggested = false
         TripNotifications.shared.clearIdle()
-        isFinishing = true
-        beginBackgroundWork()
-        let trip = await finalize(a, track: track)
-        if !isRecording { tracks.clearActive() }
-        recordingStore = nil
-        isFinishing = false
-        endBackgroundWork()
-        finalizeParked()
-        return trip
+        DetectionLog.shared.add("Fahrt \(Self.span(track.startAt, track.endAt)) beendet ("
+                                + String(format: "%.1f", track.distanceKm) + " km)"
+                                + (parked != nil ? ", zurückgestellt – eine neue Fahrt ist sofort möglich" : ""))
+        return await finishRecording(FinishJob(recording: a, track: track, directory: parked))
     }
 
     /// Vorschlag für eine (bestehende) Fahrt, Stufen Regel → Kalender → Muster → LLM.
@@ -259,9 +281,13 @@ final class TripCoordinator {
         defer { isSuggesting = false }
         guard let store = await currentStore(), store.canWrite else { return }
         housekeeping(force: false)
+        // Entwürfe ohne Orte (Anreicherung im Hintergrund bzw. offline ausgefallen): Anreicherung nachholen – sie
+        // setzt auch den Vorschlag, diese Fahrten hier daher überspringen
+        catchUpEnrichment(store)
         var llmBudget = 20   // Server/LLM nicht fluten
         // Fremde Fahrten eines geteilten Fahrzeugs (maskiert) nie anfassen
-        for trip in allTrips(store) where trip.status == "draft" && !trip.deleted && !store.isForeign(trip) {
+        for trip in allTrips(store) where trip.status == "draft" && !trip.deleted && !store.isForeign(trip)
+            && !enrichQueue.contains(trip.id) {
             if let d = TripTime.parse(trip.startAt),
                store.isMonthClosed(vehicleId: trip.vehicleId, month: LogbookRules.month(d)) { continue }
             guard let s = await suggestion(for: trip, store: store, endPoint: tracks.meta(tripId: trip.id)?.end,
@@ -486,6 +512,10 @@ final class TripCoordinator {
         liveDistanceKm = 0
         stopSuggested = false
         checkpointedPoints = 0
+        // Offene Abschlüsse/Anreicherungen verwerfen (die Läufer überspringen fehlende Aufträge)
+        finishJobs.removeAll()
+        enrichJobs.removeAll()
+        enrichAttempts.removeAll()
         tracks.deleteAll()
         lastHousekeeping = nil
         refreshDetector()
@@ -609,10 +639,18 @@ final class TripCoordinator {
                                            points: [], first: nil, last: nil, finished: nil)
         active = a
         recordingStore = store
-        if case .unreadable = tracks.loadActiveState() {
+        var parkedPrevious = false
+        switch tracks.loadActiveState() {
+        case .unreadable:
             // Gesperrte frühere Aufzeichnung nicht löschen (Q1): zurückstellen, beim Entsperren abschliessen
             tracks.parkActive()
             activeLocked = false
+        case .recording(let previous) where previous.finished != nil:
+            // Beendete, noch nicht gespeicherte Fahrt (Zurückstellen beim Stopp fehlgeschlagen, ältere
+            // App-Version) nie überschreiben: zurückstellen und abschliessen
+            parkedPrevious = tracks.parkActive() != nil
+        default:
+            break
         }
         tracks.clearActive()   // alte Segmente entfernen
         tracks.saveActive(a)
@@ -628,6 +666,10 @@ final class TripCoordinator {
         firstFixLogged = false
         detector.recordingStarted(auto: source == "auto")
         BackgroundStandby.shared.stop(reason: "Fahrt gestartet")
+        if parkedPrevious || !finishQueue.isIdle {
+            DetectionLog.shared.add("Neue Aufzeichnung gestartet, während die vorherige Fahrt noch abgeschlossen wird")
+        }
+        if parkedPrevious { finalizeParked() }
     }
 
     private func recorderDidUpdate(_ location: CLLocation) {
@@ -673,7 +715,7 @@ final class TripCoordinator {
     /// Nach Neustart: laufende Aufzeichnung fortsetzen bzw. gestoppte Fahrt fertigstellen.
     /// Gesperrte Datei (Q1): nichts verwerfen, beim Entsperren (`protectedDataDidBecomeAvailable`) erneut.
     private func resumeIfNeeded() {
-        guard !isRecording, !isFinishing else { return }
+        guard !isRecording else { return }
         let a: TrackStore.ActiveRecording
         switch tracks.loadActiveState() {
         case .none:
@@ -687,12 +729,10 @@ final class TripCoordinator {
             a = loaded
         }
         if let finished = a.finished {
-            isFinishing = true
-            Task {
-                _ = await self.finalize(a, track: finished)
-                if !self.isRecording { self.tracks.clearActive() }
-                self.isFinishing = false
-            }
+            // Beendet, aber noch nicht gespeichert (App während des Abschlusses beendet bzw. ältere App-Version)
+            DetectionLog.shared.add("Neustart: beendete Fahrt \(Self.span(finished.startAt, finished.endAt)) "
+                                    + "wird abgeschlossen")
+            parkAndFinish(a, track: finished)
             return
         }
         let now = Date()
@@ -703,14 +743,10 @@ final class TripCoordinator {
             let track = Self.staleTrack(a, now: now)
             var stale = a
             stale.finished = track
-            let done = stale
-            tracks.saveActive(done)
-            isFinishing = true
-            Task {
-                _ = await self.finalize(done, track: track)
-                if !self.isRecording { self.tracks.clearActive() }
-                self.isFinishing = false
-            }
+            tracks.saveActive(stale)
+            DetectionLog.shared.add("Neustart: Aufzeichnung \(Self.span(track.startAt, track.endAt)) ohne neue "
+                                    + "Bewegung – am letzten Bewegungspunkt abgeschlossen")
+            parkAndFinish(stale, track: track)
             return
         }
         recorder.splitsOnGap = a.source == "auto"
@@ -746,23 +782,27 @@ final class TripCoordinator {
         finalizeParked()
     }
 
-    /// Zurückgestellte Aufzeichnungen (gesperrt beim Start einer neuen Fahrt bzw. an einer Lücke abgetrennt)
-    /// als Entwurf speichern.
+    /// Zurückgestellte Aufzeichnungen (beendet, beim Start einer neuen Fahrt gesperrt bzw. an einer Lücke
+    /// abgetrennt) zum Abschluss einreihen – auch nach einem Neustart. Die Warteschlange ordnet nach Startzeit und
+    /// reiht eine Fahrt, die schon wartet oder bearbeitet wird, nicht ein zweites Mal ein.
     private func finalizeParked() {
-        guard configured, !finishingParked else { return }
+        guard configured else { return }
         #if DEBUG
         if Demo.isActive { return }
         #endif
-        let parked = tracks.parkedRecordings()
-        guard !parked.isEmpty else { return }
-        finishingParked = true
-        Task {
-            for item in parked {
-                let track = item.recording.finished ?? Self.staleTrack(item.recording, now: Date())
-                _ = await self.finalize(item.recording, track: track)
-                self.tracks.removeParked(item.directory)
-            }
-            self.finishingParked = false
+        for item in tracks.parkedRecordings() {
+            let track = item.recording.finished ?? Self.staleTrack(item.recording, now: Date())
+            enqueueFinish(FinishJob(recording: item.recording, track: track, directory: item.directory))
+        }
+    }
+
+    /// `active.json` (beendet, noch nicht gespeichert) nach `Parked/` verschieben und abschliessen; schlägt das
+    /// Verschieben fehl, direkt aus `active.json` abschliessen.
+    private func parkAndFinish(_ a: TrackStore.ActiveRecording, track: RecordedTrack) {
+        if tracks.parkActive() != nil {
+            finalizeParked()
+        } else {
+            enqueueFinish(FinishJob(recording: a, track: track, directory: nil))
         }
     }
 
@@ -795,7 +835,7 @@ final class TripCoordinator {
         old.points = []
         old.distanceMeters = split.track.distanceKm * 1000
         old.lastMovingAt = split.track.endAt
-        tracks.park(old)   // zuerst sichern, dann die laufende Aufzeichnung ersetzen
+        let parkedOld = tracks.park(old)   // zuerst sichern, dann die laufende Aufzeichnung ersetzen
 
         var next = TrackStore.ActiveRecording(tenant: old.tenant, vehicleId: old.vehicleId, startedAt: split.newStart,
                                               privateMode: old.privateMode, source: old.source,
@@ -816,6 +856,11 @@ final class TripCoordinator {
         liveDistanceKm = (recorder.distanceMeters / 10).rounded() / 100
         stopSuggested = false
         detector.recordingStarted(auto: next.source == "auto")
+        DetectionLog.shared.add("Fahrt an einer Lücke geteilt: erster Teil "
+                                + "\(Self.span(split.track.startAt, split.track.endAt)) wird abgeschlossen")
+        if parkedOld == nil {
+            enqueueFinish(FinishJob(recording: old, track: split.track, directory: nil))
+        }
         finalizeParked()
     }
 
@@ -836,10 +881,8 @@ final class TripCoordinator {
             log.add("Kein neuer Start (\(trigger)): Aufzeichnung läuft bereits\(since) (\(recordingSource ?? "?"))")
             return
         }
-        guard !isFinishing else {
-            log.add("Kein Start (\(trigger)): die vorherige Fahrt wird noch abgeschlossen")
-            return
-        }
+        // Ein laufender Abschluss der vorherigen Fahrt (Entwurf, Anreicherung) blockiert keinen Start: die beendete
+        // Aufzeichnung liegt bereits unter `Parked/` (früher: «die vorherige Fahrt wird noch abgeschlossen»)
         #if DEBUG
         if Demo.isActive { return }
         #endif
@@ -899,7 +942,7 @@ final class TripCoordinator {
         case .connected(let connection):
             disconnectStopTask?.cancel()
             disconnectStopTask = nil
-            guard autoDetectEnabled, !isRecording, !isFinishing else { return }
+            guard autoDetectEnabled, !isRecording else { return }
             let mode = CarConnectionMonitor.shared.mode
             if !CarRouteMatcher.connectStartAllowed(mode: mode, connection: connection,
                                                     lastCarMotionAt: detector.lastCarMotionAt) {
@@ -1219,23 +1262,131 @@ final class TripCoordinator {
         return list
     }
 
-    // MARK: Entwurf erstellen
+    // MARK: Abschluss-Warteschlange (Entwurf zuerst speichern)
 
-    private func finalize(_ a: TrackStore.ActiveRecording, track: RecordedTrack) async -> Trip? {
+    /// Beendete Aufzeichnung, deren Entwurf noch nicht gespeichert ist.
+    private struct FinishJob {
+        var recording: TrackStore.ActiveRecording
+        var track: RecordedTrack
+        /// Ordner unter `Parked/` (nach dem Speichern entfernt); `nil` = liegt noch in `active.json`
+        var directory: URL?
+
+        /// Deterministische Fahrt-ID = Schlüssel der Warteschlange (Wiederholung → dieselbe Fahrt)
+        var key: String {
+            TripIdentity.tripId(tenant: recording.tenant, vehicleId: recording.vehicleId,
+                                startedAt: recording.startedAt)
+        }
+    }
+
+    /// Gespeicherter Entwurf, der mit Netzdiensten ergänzt wird (Strassendistanz, Adressen, Vorschlag).
+    private struct EnrichJob {
+        var tripId: String
+        var tenant: String
+        var startedAt: Date
+        /// auto | manual
+        var source: String
+        var privateMode: Bool
+        /// Reduzierter Track (leer im Privatmodus bzw. ohne gespeicherten Track)
+        var points: [TrackPoint]
+        var start: TrackPoint?
+        var end: TrackPoint?
+        /// Entwurf beim Einreihen – geändert wird nur, solange der Nutzer nichts geändert hat
+        var baseline: Trip
+        /// Beim Öffnen der App nachgeholt (statt direkt nach dem Abschluss)
+        var catchUp: Bool
+    }
+
+    /// Reiht die beendete Aufzeichnung ein und wartet auf ihren Entwurf (ältere Fahrten zuerst).
+    private func finishRecording(_ job: FinishJob) async -> Trip? {
+        let key = job.key
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Trip?, Never>) in
+            finishWaiters[key, default: []].append(continuation)
+            enqueueFinish(job)
+        }
+    }
+
+    /// Einreihen (nie doppelt: wartet oder läuft die Fahrt schon, bleibt es bei einem Abschluss).
+    private func enqueueFinish(_ job: FinishJob) {
+        if finishQueue.enqueue(key: job.key, startedAt: job.recording.startedAt) {
+            finishJobs[job.key] = job
+            let open = finishQueue.count
+            DetectionLog.shared.add("Abschluss eingereiht: Fahrt \(Self.span(job.track.startAt, job.track.endAt))"
+                                    + (open > 1 ? " (\(open) offen, älteste zuerst)" : ""))
+        }
+        runFinishQueue()
+    }
+
+    private func runFinishQueue() {
+        guard finishRunner == nil, !finishQueue.isIdle else { return }
+        isFinishing = true
+        beginBackgroundWork()
+        finishRunner = Task { [weak self] in
+            await self?.drainFinishQueue()
+        }
+    }
+
+    /// Seriell in Startreihenfolge: jeder Entwurf setzt auf dem km-Ende des vorherigen auf (`lastKnownKm`).
+    private func drainFinishQueue() async {
+        while let key = finishQueue.next() {
+            var trip: Trip?
+            if let job = finishJobs.removeValue(forKey: key) {
+                let span = Self.span(job.track.startAt, job.track.endAt)
+                DetectionLog.shared.add("Abschluss gestartet: Fahrt \(span)")
+                trip = await createDraft(job, id: key)
+                cleanUp(job)
+                DetectionLog.shared.add("Abschluss fertig: Fahrt \(span)"
+                                        + (trip == nil ? " (kein Entwurf)" : " – Entwurf gespeichert"))
+            }
+            finishQueue.finish(key)
+            for waiter in finishWaiters.removeValue(forKey: key) ?? [] {
+                waiter.resume(returning: trip)
+            }
+        }
+        finishRunner = nil
+        isFinishing = false
+        endBackgroundWorkIfIdle()
+    }
+
+    /// Zurückgestellte Aufzeichnung entfernen; lag sie noch in `active.json`, diese nur leeren, wenn sie noch
+    /// genau diese beendete Fahrt enthält (nie eine inzwischen gestartete neue Aufzeichnung).
+    private func cleanUp(_ job: FinishJob) {
+        if let dir = job.directory {
+            tracks.removeParked(dir)
+        } else if case .recording(let current) = tracks.loadActiveState(), current.finished != nil,
+                  TripIdentity.tripId(tenant: current.tenant, vehicleId: current.vehicleId,
+                                      startedAt: current.startedAt) == job.key {
+            tracks.clearActive()
+        }
+    }
+
+    /// Entwurf nur mit lokal bekannten Daten speichern (Orte aus der Ortsliste, Wohnort-Schutz, km-Schätzung,
+    /// Vorschlag aus Regel/Kalender/Muster) und Mitteilung senden – ohne Netz, damit der Abschluss auch in der
+    /// kurzen Hintergrundzeit fertig wird. Die Anreicherung folgt danach (`enrich`).
+    private func createDraft(_ job: FinishJob, id tripId: String) async -> Trip? {
+        let a = job.recording
+        let track = job.track
+        let span = Self.span(track.startAt, track.endAt)
+        let log = DetectionLog.shared
         // Fehlalarm der Automatik (Bus, Umparkieren) verwerfen
         if a.source == "auto" && (track.distanceKm < Self.minAutoDistanceKm
                                   || track.endAt.timeIntervalSince(track.startAt) < Self.minAutoDuration) {
             let seconds = Int(track.endAt.timeIntervalSince(track.startAt))
-            DetectionLog.shared.add("Fahrt verworfen: zu kurz (" + String(format: "%.2f", track.distanceKm)
-                                    + " km, \(seconds) s; Minimum \(Self.minAutoDistanceKm) km, "
-                                    + "\(Int(Self.minAutoDuration)) s)")
+            log.add("Fahrt verworfen: zu kurz (" + String(format: "%.2f", track.distanceKm)
+                    + " km, \(seconds) s; Minimum \(Self.minAutoDistanceKm) km, "
+                    + "\(Int(Self.minAutoDuration)) s)")
             return nil
         }
         guard let settings else { return nil }
         let store = await resolveStore(a.tenant)
+        if let store, let existing = store.trip(id: tripId) {
+            // Wiederholung (z. B. Neustart zwischen Speichern und Aufräumen): dieselbe Fahrt, nie eine zweite
+            log.add("Abschluss: Fahrt \(span) ist bereits gespeichert" + (existing.deleted ? " (storniert)" : "")
+                    + " – keine zweite Fahrt")
+            return existing.deleted ? nil : existing
+        }
         let places = store?.placeList ?? []
 
-        var trip = Trip(vehicleId: a.vehicleId, startAt: Trip.isoString(track.startAt))
+        var trip = Trip(id: tripId, vehicleId: a.vehicleId, startAt: Trip.isoString(track.startAt))
         trip.endAt = Trip.isoString(track.endAt)
         trip.source = a.source == "auto" ? "auto" : "manual"
         trip.status = "draft"
@@ -1250,7 +1401,8 @@ final class TripCoordinator {
         trip.trackHash = track.hash
 
         // Tacho bleibt massgebend: Vorschlag ab letztem bekannten Stand, als Schätzung gekennzeichnet (U3);
-        // Auto-Bestätigung greift dann nicht, der Abschluss verlangt den abgelesenen Stand.
+        // Auto-Bestätigung greift dann nicht, der Abschluss verlangt den abgelesenen Stand. `lastKnownKm` zählt
+        // auch unbestätigte Entwürfe – die Warteschlange speichert ältere Fahrten zuerst, die Kette stimmt.
         if let store, store.vehicle(id: a.vehicleId) != nil {
             let km = store.lastKnownKm(for: a.vehicleId)
             trip.kmStart = km
@@ -1258,78 +1410,8 @@ final class TripCoordinator {
             trip.kmEstimated = true
         }
 
-        let zones = GeoPrivacy.zones(places)
-        let homes = places.filter { $0.isHome && $0.hasCoordinate }
-        let hasHome = !(store?.needsHomePlace ?? true)
         if !a.privateMode {
-            trip.startPlaceId = nil
-            if let s = track.start {
-                if let p = PlaceLearner.match(lat: s.lat, lon: s.lon, places: places) {
-                    trip.startPlaceId = p.id
-                    trip.startLabel = p.name
-                } else if GeoPrivacy.isProtected(s, zones: zones) {
-                    // Wohnort-Radius: nie eine Adresse, sondern der Ort selbst
-                    let home = PlaceLearner.match(lat: s.lat, lon: s.lon, places: homes, slack: GeoPrivacy.minHomeRadius)
-                    trip.startPlaceId = home?.id
-                    trip.startLabel = home?.name ?? GeoPrivacy.homeLabel
-                }
-            }
-            if let e = track.end {
-                if let p = PlaceLearner.match(lat: e.lat, lon: e.lon, places: places) {
-                    trip.endPlaceId = p.id
-                    trip.endLabel = p.name
-                } else if GeoPrivacy.isProtected(e, zones: zones) {
-                    let home = PlaceLearner.match(lat: e.lat, lon: e.lon, places: homes, slack: GeoPrivacy.minHomeRadius)
-                    trip.endPlaceId = home?.id
-                    trip.endLabel = home?.name ?? GeoPrivacy.homeLabel
-                }
-            }
-        }
-
-        // Online-Anreicherung (offline/Fehler → bleibt leer)
-        let geo = GeoClient(api: settings.api)
-        if settings.isLocal {
-            // Lokalmodus: keine Server-Geodienste; optional Apple-Geocoding (nur Strasse/Gemeinde)
-            if settings.useAppleGeocoding {
-                if a.privateMode {
-                    if privateMunicipalityEnabled {
-                        trip.startLabel = await AppleGeocoder.reverse(track.start, roundingMeters: 1000)?.municipality
-                        trip.endLabel = await AppleGeocoder.reverse(track.end, roundingMeters: 1000)?.municipality
-                    }
-                } else {
-                    let rounding: Double = hasHome ? 50 : 1000
-                    if trip.startLabel == nil, let r = await AppleGeocoder.reverse(track.start, roundingMeters: rounding) {
-                        trip.startLabel = Self.label(r, municipalityOnly: !hasHome)
-                    }
-                    if trip.endLabel == nil, let r = await AppleGeocoder.reverse(track.end, roundingMeters: rounding) {
-                        trip.endLabel = Self.label(r, municipalityOnly: !hasHome)
-                    }
-                }
-            }
-        } else if a.privateMode {
-            if privateMunicipalityEnabled {
-                let startPoint = track.start
-                let endPoint = track.end
-                async let rs = geo.reverse(startPoint, roundingMeters: 1000)
-                async let re = geo.reverse(endPoint, roundingMeters: 1000)
-                let (revStart, revEnd) = await (rs, re)
-                trip.startLabel = revStart?.municipality
-                trip.endLabel = revEnd?.municipality
-            }
-        } else {
-            // Wohnort-Radius und erste/letzte 200 m verlassen das Gerät nicht
-            let points = GeoPrivacy.trimmed(track.points, zones: zones)
-            let startPoint = trip.startLabel == nil ? track.start : nil
-            let endPoint = trip.endLabel == nil ? track.end : nil
-            // Ohne erfassten Wohnort: nur Gemeinde (Start könnte zu Hause sein)
-            let rounding: Double = hasHome ? 50 : 1000
-            async let m = geo.match(points)
-            async let rs = geo.reverse(startPoint, roundingMeters: rounding)
-            async let re = geo.reverse(endPoint, roundingMeters: rounding)
-            let (match, revStart, revEnd) = await (m, rs, re)
-            if let match { trip.distanceRoute = (match.distanceKm * 100).rounded() / 100 }
-            if let r = revStart { trip.startLabel = Self.label(r, municipalityOnly: !hasHome) }
-            if let r = revEnd { trip.endLabel = Self.label(r, municipalityOnly: !hasHome) }
+            Self.applyLocalPlaces(&trip, start: track.start, end: track.end, places: places)
         }
 
         var reason: String?
@@ -1338,7 +1420,8 @@ final class TripCoordinator {
             reason = Self.lateEntryReason
         }
 
-        if let store, let s = await suggestion(for: trip, store: store, endPoint: track.end, allowLLM: true) {
+        // Lokale Stufen (Regel, Kalender, Muster); das LLM folgt mit der Anreicherung
+        if let store, let s = await suggestion(for: trip, store: store, endPoint: track.end, allowLLM: false) {
             RuleEngine.apply(s, to: &trip)
         }
 
@@ -1352,22 +1435,263 @@ final class TripCoordinator {
             }
             tracks.save(track, tripId: trip.id, tenant: a.tenant, vehicleId: a.vehicleId,
                         confirmed: trip.status == "confirmed")
-            if a.source == "auto", let saved = store.trip(id: trip.id) {
+            let saved = store.trip(id: trip.id) ?? trip
+            var text = "Entwurf gespeichert: Fahrt \(span)"
+            if saved.kmEstimated, let from = saved.kmStart, let to = saved.kmEnd {
+                text += ", km \(from)–\(to) geschätzt"
+            }
+            if let s = saved.suggestionSource { text += ", Vorschlag (\(s))" }
+            log.add(text)
+            if a.source == "auto" {
                 await TripNotifications.shared.notifyDetected(saved, tenant: a.tenant)
             }
             refreshReminders()
-            return trip
+            if enrichmentAvailable(privateMode: a.privateMode) {
+                enqueueEnrichment(EnrichJob(tripId: saved.id, tenant: a.tenant, startedAt: track.startAt,
+                                            source: a.source, privateMode: a.privateMode, points: track.points,
+                                            start: track.start, end: track.end, baseline: saved, catchUp: false))
+            }
+            return saved
         }
         if settings.auth.isLoggedIn && settings.allTenants.contains(where: { $0.slug == a.tenant }) {
-            // Mandant gerade nicht geöffnet → beim nächsten Öffnen übernehmen
+            // Mandant gerade nicht geöffnet → beim nächsten Öffnen übernehmen (Anreicherung dann nachgeholt)
             tracks.addPending(trip, tenant: a.tenant)
             tracks.save(track, tripId: trip.id, tenant: a.tenant, vehicleId: a.vehicleId,
                         confirmed: trip.status == "confirmed")
             lastError = "Fahrt gespeichert – erscheint beim Öffnen von Mandant «\(a.tenant)»."
+            log.add("Entwurf zurückgestellt: Fahrt \(span) erscheint beim Öffnen des Fahrzeugbuchs «\(a.tenant)»")
             return trip
         }
         lastError = "Fahrt konnte nicht gespeichert werden (nicht angemeldet oder keine Schreibberechtigung)."
+        log.add("Fahrt \(span) nicht gespeichert: nicht angemeldet oder keine Schreibberechtigung")
         return nil
+    }
+
+    /// Start/Ziel aus der Ortsliste bzw. im Wohnort-Radius der Ort selbst (nie eine Adresse) – nur lokal.
+    /// Setzt nur fehlende Bezeichnungen.
+    private static func applyLocalPlaces(_ trip: inout Trip, start: TrackPoint?, end: TrackPoint?, places: [Place]) {
+        let zones = GeoPrivacy.zones(places)
+        let homes = places.filter { $0.isHome && $0.hasCoordinate }
+        if trip.startLabel == nil, let s = start {
+            if let p = PlaceLearner.match(lat: s.lat, lon: s.lon, places: places) {
+                trip.startPlaceId = p.id
+                trip.startLabel = p.name
+            } else if GeoPrivacy.isProtected(s, zones: zones) {
+                // Wohnort-Radius: nie eine Adresse, sondern der Ort selbst
+                let home = PlaceLearner.match(lat: s.lat, lon: s.lon, places: homes, slack: GeoPrivacy.minHomeRadius)
+                trip.startPlaceId = home?.id
+                trip.startLabel = home?.name ?? GeoPrivacy.homeLabel
+            }
+        }
+        if trip.endLabel == nil, let e = end {
+            if let p = PlaceLearner.match(lat: e.lat, lon: e.lon, places: places) {
+                trip.endPlaceId = p.id
+                trip.endLabel = p.name
+            } else if GeoPrivacy.isProtected(e, zones: zones) {
+                let home = PlaceLearner.match(lat: e.lat, lon: e.lon, places: homes, slack: GeoPrivacy.minHomeRadius)
+                trip.endPlaceId = home?.id
+                trip.endLabel = home?.name ?? GeoPrivacy.homeLabel
+            }
+        }
+    }
+
+    // MARK: Anreicherung (Netz) – Aktualisierung desselben Entwurfs
+
+    /// Gibt es etwas anzureichern? Server: Strassendistanz, Adressen, LLM; Lokalmodus nur mit Apple-Geocoding.
+    private func enrichmentAvailable(privateMode: Bool) -> Bool {
+        guard let settings else { return false }
+        if privateMode && !privateMunicipalityEnabled { return false }
+        return settings.isLocal ? settings.useAppleGeocoding : true
+    }
+
+    private func enqueueEnrichment(_ job: EnrichJob) {
+        guard enrichQueue.enqueue(key: job.tripId, startedAt: job.startedAt) else { return }
+        enrichJobs[job.tripId] = job
+        runEnrichQueue()
+    }
+
+    private func runEnrichQueue() {
+        guard enrichRunner == nil, !enrichQueue.isIdle else { return }
+        beginBackgroundWork()
+        enrichRunner = Task { [weak self] in
+            await self?.drainEnrichQueue()
+        }
+    }
+
+    /// Seriell, älteste Fahrt zuerst. Wird die App mitten in einem Netzaufruf suspendiert, wartet nur diese
+    /// Warteschlange – Aufzeichnung und Abschluss neuer Fahrten laufen unabhängig weiter.
+    private func drainEnrichQueue() async {
+        while let key = enrichQueue.next() {
+            if let job = enrichJobs.removeValue(forKey: key) {
+                await enrich(job)
+            }
+            enrichQueue.finish(key)
+        }
+        enrichRunner = nil
+        endBackgroundWorkIfIdle()
+    }
+
+    /// Entwürfe ohne Start/Ziel (Anreicherung im Hintergrund bzw. offline ausgefallen) erneut anreichern.
+    private func catchUpEnrichment(_ store: TenantStore) {
+        guard store.canWrite, !store.isPersistenceBlocked, enrichmentAvailable(privateMode: false) else { return }
+        let now = Date()
+        var count = 0
+        for trip in allTrips(store) where TripEnrichment.needsCatchUp(trip, now: now) && !store.isForeign(trip) {
+            guard count < TripEnrichment.catchUpLimit else { break }
+            guard !enrichQueue.contains(trip.id), !finishQueue.contains(trip.id) else { continue }
+            if let last = enrichAttempts[trip.id], now.timeIntervalSince(last) < TripEnrichment.retryAfter { continue }
+            guard let meta = tracks.meta(tripId: trip.id), meta.tenant == store.tenant.slug,
+                  meta.start != nil || meta.end != nil else { continue }
+            enrichAttempts[trip.id] = now
+            count += 1
+            let points = tracks.track(tripId: trip.id)?.points ?? []
+            enqueueEnrichment(EnrichJob(tripId: trip.id, tenant: store.tenant.slug,
+                                        startedAt: trip.startDate ?? meta.startAt, source: trip.source,
+                                        privateMode: false, points: points, start: meta.start, end: meta.end,
+                                        baseline: trip, catchUp: true))
+        }
+        if count > 0 {
+            DetectionLog.shared.add("Anreicherung wird nachgeholt: \(count) Entwurf/Entwürfe ohne Start/Ziel")
+        }
+    }
+
+    /// Strassendistanz, Adressen (Wohnort-Radius und erste/letzte 200 m verlassen das Gerät nicht) und Vorschlag
+    /// (inkl. LLM) ergänzen – nur solange der Entwurf seit `baseline` unverändert ist (nach allen Netzaufrufen
+    /// erneut geprüft). Ergänzt nur Fehlendes; ein inzwischen anders gesetzter Vorschlag bleibt.
+    private func enrich(_ job: EnrichJob) async {
+        let log = DetectionLog.shared
+        let what = job.catchUp ? "Anreicherung nachgeholt" : "Anreicherung"
+        let span = job.baseline.startDate.map { Self.span($0, job.baseline.endDate ?? $0) } ?? job.baseline.startAt
+        guard let settings, let store = await resolveStore(job.tenant), store.canWrite else { return }
+        guard let before = store.trip(id: job.tripId), TripEnrichment.isUntouched(before, since: job.baseline) else {
+            log.add("\(what) übersprungen: Fahrt \(span) inzwischen bearbeitet, bestätigt oder storniert")
+            return
+        }
+        let places = store.placeList
+        let zones = GeoPrivacy.zones(places)
+        let hasHome = !store.needsHomePlace
+        var work = before
+        if !job.privateMode {
+            // Inzwischen erfasster Ort/Wohnort zuerst (lokal)
+            Self.applyLocalPlaces(&work, start: job.start, end: job.end, places: places)
+        }
+        var routeKm: Double?
+        let geo = GeoClient(api: settings.api)
+        if settings.isLocal {
+            // Lokalmodus: keine Server-Geodienste; optional Apple-Geocoding (nur Strasse/Gemeinde)
+            if settings.useAppleGeocoding {
+                if job.privateMode {
+                    if privateMunicipalityEnabled {
+                        if work.startLabel == nil {
+                            work.startLabel = await AppleGeocoder.reverse(job.start, roundingMeters: 1000)?.municipality
+                        }
+                        if work.endLabel == nil {
+                            work.endLabel = await AppleGeocoder.reverse(job.end, roundingMeters: 1000)?.municipality
+                        }
+                    }
+                } else {
+                    let rounding: Double = hasHome ? 50 : 1000
+                    if work.startLabel == nil, let r = await AppleGeocoder.reverse(job.start, roundingMeters: rounding) {
+                        work.startLabel = Self.label(r, municipalityOnly: !hasHome)
+                    }
+                    if work.endLabel == nil, let r = await AppleGeocoder.reverse(job.end, roundingMeters: rounding) {
+                        work.endLabel = Self.label(r, municipalityOnly: !hasHome)
+                    }
+                }
+            }
+        } else if job.privateMode {
+            if privateMunicipalityEnabled {
+                let startPoint = work.startLabel == nil ? job.start : nil
+                let endPoint = work.endLabel == nil ? job.end : nil
+                async let rs = geo.reverse(startPoint, roundingMeters: 1000)
+                async let re = geo.reverse(endPoint, roundingMeters: 1000)
+                let (revStart, revEnd) = await (rs, re)
+                if let m = revStart?.municipality { work.startLabel = m }
+                if let m = revEnd?.municipality { work.endLabel = m }
+            }
+        } else {
+            // Wohnort-Radius und erste/letzte 200 m verlassen das Gerät nicht
+            let points = before.distanceRoute == nil ? GeoPrivacy.trimmed(job.points, zones: zones) : []
+            let startPoint = work.startLabel == nil ? job.start : nil
+            let endPoint = work.endLabel == nil ? job.end : nil
+            // Ohne erfassten Wohnort: nur Gemeinde (Start könnte zu Hause sein)
+            let rounding: Double = hasHome ? 50 : 1000
+            async let m = geo.match(points)
+            async let rs = geo.reverse(startPoint, roundingMeters: rounding)
+            async let re = geo.reverse(endPoint, roundingMeters: rounding)
+            let (match, revStart, revEnd) = await (m, rs, re)
+            if let match { routeKm = (match.distanceKm * 100).rounded() / 100 }
+            if let r = revStart { work.startLabel = Self.label(r, municipalityOnly: !hasHome) }
+            if let r = revEnd { work.endLabel = Self.label(r, municipalityOnly: !hasHome) }
+        }
+
+        var proposal: TripSuggestion?
+        if !job.privateMode && TripEnrichment.maySuggest(before, since: job.baseline) {
+            if work.distanceRoute == nil { work.distanceRoute = routeKm }
+            proposal = await suggestion(for: work, store: store, endPoint: job.end, allowLLM: true)
+        }
+
+        // Nach allen Netzaufrufen erneut: hat der Nutzer die Fahrt inzwischen bearbeitet, nichts überschreiben
+        guard var current = store.trip(id: job.tripId), TripEnrichment.isUntouched(current, since: job.baseline) else {
+            log.add("\(what) verworfen: Fahrt \(span) wurde inzwischen bearbeitet, bestätigt oder storniert")
+            return
+        }
+        var added: [String] = []
+        if current.startLabel == nil, let label = work.startLabel {
+            current.startLabel = label
+            current.startPlaceId = work.startPlaceId
+            added.append("Start")
+        }
+        if current.endLabel == nil, let label = work.endLabel {
+            current.endLabel = label
+            current.endPlaceId = work.endPlaceId
+            added.append("Ziel")
+        }
+        if current.distanceRoute == nil, let km = routeKm {
+            current.distanceRoute = km
+            added.append("Strassendistanz")
+        }
+        let previousCategory = current.suggestionCategory
+        if let proposal, TripEnrichment.maySuggest(current, since: job.baseline),
+           proposal.category != current.suggestionCategory || proposal.purpose != current.suggestionPurpose
+            || proposal.customerId != current.suggestionCustomerId || proposal.source != current.suggestionSource {
+            RuleEngine.apply(proposal, to: &current)
+            added.append("Vorschlag (\(proposal.source))")
+        }
+        guard !added.isEmpty else {
+            if !job.catchUp {
+                log.add("\(what): Fahrt \(span) – keine weiteren Angaben (offline oder Dienst nicht verfügbar); "
+                        + "fehlende Orte werden beim nächsten Öffnen der App nachgeholt")
+            }
+            return
+        }
+        store.save(current, reason: store.requiresReason(for: current) ? Self.lateEntryReason : nil)
+        store.flush()
+        if store.isPersistenceBlocked { tracks.addPending(current, tenant: job.tenant) }
+        log.add("\(what): Fahrt \(span) – " + added.joined(separator: ", ") + " ergänzt")
+        if job.source == "auto", current.suggestionCategory != previousCategory, let saved = store.trip(id: job.tripId) {
+            await TripNotifications.shared.updateDetected(saved, tenant: job.tenant)
+        }
+        refreshReminders()
+    }
+
+    /// App im Vordergrund: liegengebliebene Abschlüsse einreihen und – höchstens alle 15 min – Anreicherung und
+    /// Vorschläge für Entwürfe nachholen.
+    private func appBecameActive() {
+        guard configured else { return }
+        #if DEBUG
+        if Demo.isActive { return }
+        #endif
+        finalizeParked()
+        let now = Date()
+        guard now.timeIntervalSince(lastActivationCatchUp) > 900, settings?.store?.canWrite == true else { return }
+        lastActivationCatchUp = now
+        Task { await self.applySuggestions() }
+    }
+
+    /// «2. Dez. 2026, 14:02–14:31» fürs Erkennungsprotokoll (nur Zeiten, keine Orte).
+    private static func span(_ start: Date, _ end: Date) -> String {
+        start.formatted(date: .abbreviated, time: .shortened) + "–" + end.formatted(date: .omitted, time: .shortened)
     }
 
     private static func label(_ r: GeoClient.ReverseResult, municipalityOnly: Bool = false) -> String? {
@@ -1515,5 +1839,11 @@ final class TripCoordinator {
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)
         backgroundTask = .invalid
+    }
+
+    /// Hintergrundzeit erst freigeben, wenn weder ein Abschluss noch eine Anreicherung läuft.
+    private func endBackgroundWorkIfIdle() {
+        guard finishRunner == nil, enrichRunner == nil else { return }
+        endBackgroundWork()
     }
 }

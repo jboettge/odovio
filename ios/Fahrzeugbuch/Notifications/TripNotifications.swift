@@ -112,8 +112,10 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// (b) Automatisch erkannte Fahrt: «18 km erkannt» mit Geschäftlich/Privat. Start/Ziel erscheinen nicht
-    /// (Sperrbildschirm, I3) – sie stehen beim Öffnen im Review.
-    func notifyDetected(_ trip: Trip, tenant: String) async {
+    /// (Sperrbildschirm, I3) – sie stehen beim Öffnen im Review. Je Fahrt eine Mitteilung (Kennung mit Fahrt-ID,
+    /// gemeinsame Gruppe `fzb-trip`), Folgefahrten ersetzen frühere also nicht.
+    /// `sound: false` = stille Aktualisierung (z. B. Vorschlag nach der Anreicherung ergänzt).
+    func notifyDetected(_ trip: Trip, tenant: String, sound: Bool = true) async {
         guard trip.status != "confirmed", trip.status != "locked", await isAllowed() else { return }
         let km = trip.distanceKm ?? trip.distanceGps ?? 0
         let content = UNMutableNotificationContent()
@@ -127,12 +129,21 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
             parts.append("Vorschlag: \(TripCategory.of(s).label)")
         }
         content.body = (parts.isEmpty ? "" : parts.joined(separator: " · ") + ". ") + "Geschäftlich oder privat?"
-        content.sound = .default
+        content.sound = sound ? UNNotificationSound.default : nil
         content.categoryIdentifier = trip.privateMode ? Category.review : Category.detected
         content.threadIdentifier = "fzb-trip"
         content.userInfo = [Key.tripId: trip.id, Key.tenant: tenant, Key.vehicleId: trip.vehicleId]
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: Identifier.detected(trip.id), content: content, trigger: nil))
+    }
+
+    /// Mitteilung einer erkannten Fahrt still aktualisieren (Vorschlag nach der Anreicherung) – nur solange sie
+    /// noch in der Mitteilungszentrale steht (bereits erledigte nicht erneut zeigen).
+    func updateDetected(_ trip: Trip, tenant: String) async {
+        let id = Identifier.detected(trip.id)
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        guard delivered.contains(where: { $0.request.identifier == id }) else { return }
+        await notifyDetected(trip, tenant: tenant, sound: false)
     }
 
     /// (c) Wöchentliche Erinnerung (Sonntag 18:00) – nur solange Fahrten offen sind.

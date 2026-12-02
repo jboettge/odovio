@@ -424,14 +424,21 @@ struct TripReviewView: View {
         load()
     }
 
-    /// Übersprungene/anderswo erledigte Fahrten überspringen.
+    /// Übersprungene/anderswo erledigte Fahrten überspringen. Am Ende der Liste inzwischen erkannte Fahrten
+    /// (z. B. Folgefahrt, deren Entwurf während des Bestätigens gespeichert wurde) chronologisch anhängen.
     private func skipResolved() {
-        while index < queue.count {
-            guard let t = store.trip(id: queue[index]), !t.deleted, t.needsReview else {
-                index += 1
-                continue
+        while true {
+            while index < queue.count {
+                guard let t = store.trip(id: queue[index]), !t.deleted, t.needsReview else {
+                    index += 1
+                    continue
+                }
+                return
             }
-            break
+            let known = Set(queue)
+            let added = store.reviewTrips(for: vehicle.id).map(\.id).filter { !known.contains($0) }
+            guard !added.isEmpty else { return }
+            queue += added
         }
     }
 
