@@ -254,8 +254,11 @@ function simulate({ vehicle, driver, from, today, tripsFrom, rand, places, custo
       const end = new Date(start.getTime() + (tr.km * 1.4 + 6) * 60_000)
       let kmStart = kmNow
       const isCurMonth = monthOf(isoTs(start)) === cur
-      // Lücke von 12 km im laufenden Monat (Fahrt nicht erfasst)
-      if (isCurMonth && !business && !gapDone && d.getDate() >= 12 && tr.cat === 'commute' && tr.h < 12) {
+      // Lücke von 12 km im laufenden Monat (Fahrt nicht erfasst) – ab dem 12., am Monatsanfang ab heute bzw.
+      // gestern (sonst gäbe es vor dem 12. keine Lücke und die Demo/Tests hingen vom Datum ab)
+      const gapFrom = Math.min(12, Math.max(1, today.getDate() - 1))
+      const gapTrip = (tr.cat === 'commute' && tr.h < 12) || d.getDate() === today.getDate()
+      if (isCurMonth && !business && !gapDone && d.getDate() >= gapFrom && gapTrip) {
         kmStart += 12
         gapDone = true
       }
