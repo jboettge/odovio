@@ -119,7 +119,9 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard trip.status != "confirmed", trip.status != "locked", await isAllowed() else { return }
         let km = trip.distanceKm ?? trip.distanceGps ?? 0
         let content = UNMutableNotificationContent()
-        content.title = "\(Self.kmText(km)) erkannt"
+        // Ohne GPS (km nur aus der km-Kette übernommen): keine «0 km» melden
+        let withoutGPS = trip.kmEstimated && trip.distanceGps == nil && trip.distanceRoute == nil
+        content.title = withoutGPS ? "Fahrt ohne GPS erkannt – km prüfen" : "\(Self.kmText(km)) erkannt"
         var parts: [String] = []
         if let start = trip.startDate {
             parts.append(Self.timeFormatter.string(from: start)

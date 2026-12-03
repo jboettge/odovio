@@ -85,8 +85,13 @@ struct CarDetectionSettingsView: View {
             }
 
             Section {
-                Text("iOS weckt Apps nicht, wenn sich das Auto verbindet, und meldet die Verbindung im Hintergrund "
-                     + "nicht immer. Verlässlich ist ein Kurzbefehl als Verbindungssignal:")
+                if car.routeWithoutCarTipVisible {
+                    RouteWithoutCarTip(count: car.routeWithoutCarCount)
+                }
+                Text("Empfohlen für jedes Auto: iOS weckt Apps nicht, wenn sich das Auto verbindet, und meldet die "
+                     + "Verbindung im Hintergrund oft nicht (die Audio-Route zeigt dann nur «Lautsprecher», z. B. "
+                     + "wenn das Auto nur zum Telefonieren verbunden ist). Verlässlich ist ein Kurzbefehl als "
+                     + "Verbindungssignal:")
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
@@ -114,7 +119,7 @@ struct CarDetectionSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Kurzbefehle-Automation")
+                Text("Kurzbefehle-Automation (empfohlen)")
             } footer: {
                 Text("«Auto verbunden» startet selbst keine Fahrt: Die Fahrt beginnt, sobald iOS die Fahrt erkennt "
                      + "(innert 5 min). «Auto getrennt» beendet eine automatisch gestartete Fahrt nach 2 min, wenn "
@@ -240,14 +245,37 @@ struct CarDetectionSettingsView: View {
     }
 }
 
+/// Tipp: Im Hintergrund zeigte die Route im Auto mehrmals kein Auto → Kurzbefehle-Automation einrichten.
+struct RouteWithoutCarTip: View {
+    let count: Int
+
+    var body: some View {
+        Label("Bei \(count) Fahrten in den letzten 14 Tagen zeigte die Audio-Route im Hintergrund kein Auto "
+              + "(nur «Lautsprecher»), obwohl iOS eine Autofahrt meldete. Richte die Kurzbefehle-Automation "
+              + "«Auto verbunden»/«Auto getrennt» ein – sonst startet die Automatik in diesem Auto oft keine Fahrt.",
+              systemImage: "lightbulb")
+            .font(.footnote)
+            .foregroundStyle(Color.warningText)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Erkennungsprotokoll der Automatik ansehen, teilen (Text) und löschen.
 struct DetectionLogView: View {
     @Environment(TripCoordinator.self) private var coordinator
     @State private var log = DetectionLog.shared
+    @State private var car = CarConnectionMonitor.shared
     @State private var confirmDelete = false
 
     var body: some View {
         List {
+            if car.routeWithoutCarTipVisible {
+                Section {
+                    RouteWithoutCarTip(count: car.routeWithoutCarCount)
+                } footer: {
+                    Text("Einrichtung: Einstellungen › Fahrtenbuch › Auto erkennen über › Kurzbefehle-Automation.")
+                }
+            }
             Section {
                 if log.entries.isEmpty {
                     Text("Noch keine Einträge.").foregroundStyle(.secondary)
@@ -305,6 +333,8 @@ struct DetectionLogView: View {
         lines.append("Automatik: \(automatik); Auto erkennen über: \(car.mode.label)")
         lines.append("Standort «Immer»: \(always); Bewegung & Fitness: \(motion)")
         lines.append("Gelernte Geräte: \(devices)")
+        lines.append("Route ohne Auto im Hintergrund (14 Tage): \(car.routeWithoutCarCount)-mal; Kurzbefehl zuletzt: "
+                     + (car.shortcutUsedAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "nie"))
         if let link = car.shortcutConnection {
             lines.append("Kurzbefehl «Auto verbunden» seit " + link.connectedAt.formatted(date: .abbreviated, time: .shortened))
         }

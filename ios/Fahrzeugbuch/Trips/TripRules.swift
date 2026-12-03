@@ -137,3 +137,111 @@ struct AutomationVehicleCache: Codable, Equatable {
         return vehicles.first { $0.id == id }
     }
 }
+
+/// Behalten oder verwerfen einer beendeten Aufzeichnung (Fehlalarm der Automatik vs. echte Fahrt ohne GPS).
+///
+/// TestFlight 0.3.1: Im Hintergrund gestartete Aufzeichnungen erhielten keinen einzigen GPS-Fix und wurden nach
+/// 24–30 min Fahrt als «zu kurz (0.00 km)» verworfen. Die Mindestwerte gelten deshalb nur noch für reine
+/// Bewegungsstarts (CoreMotion «im Auto» ohne Verbindung zum Auto). Eine über CarPlay, ein gelerntes
+/// Bluetooth-Gerät oder den Kurzbefehl «Auto verbunden» bestätigte Fahrt ab `carConfirmedMinDuration` wird nie
+/// verworfen, sondern – auch ohne GPS – als Entwurf mit km aus der km-Kette (geschätzt) gespeichert.
+enum TripKeepRule {
+    /// Reine Bewegungsstarts darunter gelten als Fehlalarm (Bus, Umparkieren)
+    static let minDistanceKm = 0.3
+    static let minDuration: TimeInterval = 90
+    /// Über eine Verbindung zum Auto gestartete Fahrt ab dieser Dauer immer behalten
+    static let carConfirmedMinDuration: TimeInterval = 180
+
+    enum Decision: Equatable {
+        /// normal speichern
+        case keep
+        /// speichern, aber kein einziger GPS-Fix: km aus der km-Kette, als Schätzung markiert
+        case keepWithoutGPS
+        /// speichern, GPS nur lückenhaft (Distanz unter dem Minimum trotz langer Fahrt): km prüfen
+        case keepIncompleteGPS
+        /// Fehlalarm, nichts speichern
+        case discard
+
+        /// Notiz der Fahrt (nur bei unsicheren km)
+        var note: String? {
+            switch self {
+            case .keepWithoutGPS: return "ohne GPS aufgezeichnet – km prüfen"
+            case .keepIncompleteGPS: return "GPS unvollständig aufgezeichnet – km prüfen"
+            case .keep, .discard: return nil
+            }
+        }
+    }
+
+    /// - Parameters:
+    ///   - source: "auto" (Automatik) oder "manual" (Knopf, Kurzbefehl «Fahrt starten», CarPlay)
+    ///   - carConnected: Start der Automatik über CarPlay, gelerntes Bluetooth-Gerät oder Kurzbefehl «Auto verbunden»
+    ///   - hasFix: mindestens ein brauchbarer GPS-Fix während der Aufzeichnung
+    static func decide(source: String, carConnected: Bool, distanceKm: Double, duration: TimeInterval,
+                       hasFix: Bool) -> Decision {
+        guard source == "auto" else {
+            // Manuell gestartete Fahrten werden nie verworfen (der Nutzer hat sie ausdrücklich begonnen)
+            return hasFix ? .keep : .keepWithoutGPS
+        }
+        if carConnected && duration >= carConfirmedMinDuration {
+            if !hasFix { return .keepWithoutGPS }
+            return distanceKm < minDistanceKm ? .keepIncompleteGPS : .keep
+        }
+        if distanceKm < minDistanceKm || duration < minDuration { return .discard }
+        return .keep
+    }
+}
+
+/// Doppelte Fixes ausfiltern: Laufen `CLLocationUpdate.liveUpdates` und klassische `CLLocationManager`-Updates
+/// gleichzeitig, liefern beide oft denselben Fix (gleicher Zeitstempel). Verarbeitet wird nur ein Fix, der
+/// mindestens `minSpacing` neuer ist als der zuletzt verarbeitete – ältere und gleiche fallen weg.
+struct FixDeduplicator {
+    static let minSpacing: TimeInterval = 0.5
+
+    private(set) var lastTimestamp: Date?
+
+    /// `true` = neuer Fix, verarbeiten (und als zuletzt verarbeitet merken)
+    mutating func accept(_ timestamp: Date) -> Bool {
+        if let last = lastTimestamp, timestamp.timeIntervalSince(last) < Self.minSpacing { return false }
+        lastTimestamp = timestamp
+        return true
+    }
+
+    mutating func reset() {
+        lastTimestamp = nil
+    }
+}
+
+/// Wächter «kein GPS-Fix nach dem Start» der Aufzeichnung.
+///
+/// `CLLocationUpdate.liveUpdates` und `CLBackgroundActivitySession` lassen sich nur im Vordergrund verlässlich
+/// beginnen; startete die Automatik im Hintergrund (Weck-Ereignis, Audio-Route, Kurzbefehl), kam in TestFlight
+/// 0.3.1 kein einziger Fix. Deshalb laufen ausserhalb des Vordergrunds sofort zusätzlich klassische Updates
+/// (`CLLocationManager`, Hintergrundmodus «location»), und ohne Fix nach `checkpoints[0]` werden sie auch im
+/// Vordergrund zugeschaltet.
+enum FixWatchdog {
+    /// Prüfzeitpunkte nach dem Start der Updates (s): erste Meldung + Ersatzquelle, dann «weiterhin kein Fix»
+    static let checkpoints: [TimeInterval] = [60, 300]
+
+    enum Decision: Equatable {
+        /// noch zu früh
+        case waiting
+        /// Fix vorhanden – nichts zu tun
+        case hasFix
+        /// kein Fix: klassische Updates zuschalten und melden
+        case startClassic
+        /// kein Fix, klassische Updates laufen bereits: nur melden
+        case classicRunning
+    }
+
+    static func decide(elapsed: TimeInterval, hasFix: Bool, classicRunning: Bool) -> Decision {
+        if hasFix { return .hasFix }
+        guard elapsed >= (checkpoints.first ?? 60) else { return .waiting }
+        return classicRunning ? .classicRunning : .startClassic
+    }
+
+    /// Klassische Updates gleich beim Start zuschalten? Ja, sobald die App nicht im Vordergrund aktiv ist
+    /// (Hintergrund oder inaktiv).
+    static func needsClassicAtStart(appActive: Bool) -> Bool {
+        !appActive
+    }
+}

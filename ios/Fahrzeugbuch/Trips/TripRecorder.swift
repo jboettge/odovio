@@ -1,13 +1,21 @@
 import CoreLocation
 import Foundation
+import UIKit
 
 /// GPS-Aufzeichnung einer Fahrt (nur während der Fahrt aktiv).
 ///
 /// - `CLLocationUpdate.liveUpdates(.automotiveNavigation)`: das System pausiert bei Stillstand selbst.
 /// - `CLBackgroundActivitySession` hält die Updates im Hintergrund am Leben (blaue Statusanzeige).
-///   Eine neue Session lässt sich nur im Vordergrund sicher starten; nach einem Neustart der App
-///   im Hintergrund wird sie durch erneutes Anlegen wieder aufgenommen. Mit Berechtigung „Immer“
-///   liefern `liveUpdates` auch bei Start aus dem Hintergrund (Automatik, Kurzbefehl).
+///   Eine neue Session lässt sich nur im Vordergrund sicher starten.
+/// - Start ausserhalb des Vordergrunds (Automatik nach Weck-Ereignis, Audio-Route, Kurzbefehl; Fortsetzen nach
+///   einem Neustart im Hintergrund): `liveUpdates` lieferten dort in TestFlight 0.3.1 keinen einzigen Fix
+///   (Fahrten mit 0.00 km verworfen). Deshalb zusätzlich klassische Updates (`ClassicLocationSource`:
+///   `CLLocationManager.startUpdatingLocation`, `allowsBackgroundLocationUpdates`, Hintergrundmodus «location»,
+///   mit «Immer» auch aus dem Hintergrund erlaubt). Beide Quellen laufen in dieselbe Verarbeitung (`ingest`);
+///   doppelte Fixes filtert `FixDeduplicator`. Die klassischen Updates laufen bis zum Stopp weiter (auch wenn die
+///   App inzwischen aktiv ist – ein Wechsel brächte nur ein Risiko für eine Lücke).
+/// - Wächter (`FixWatchdog`): ohne Fix 60 s nach dem Start Meldung im Erkennungsprotokoll (Berechtigung,
+///   genauer/ungefährer Standort, App-Zustand, zu ungenaue Fixes) und klassische Updates zuschalten.
 /// - Genauigkeitsfilter (≤ 50 m), Sprung- und Zitterfilter, Distanzsumme; beim Stopp
 ///   Douglas-Peucker-Reduktion und SHA-256 über die kanonischen Punkte.
 /// - Ende = letzter Bewegungspunkt (`TripTiming.endDate`), nicht der Zeitpunkt des Stopps (Q2).
@@ -56,6 +64,18 @@ final class TripRecorder {
 
     private var session: CLBackgroundActivitySession?
     private var task: Task<Void, Never>?
+    /// Klassische Updates (Start im Hintergrund bzw. nach dem Wächter)
+    private let classic = ClassicLocationSource()
+    private var dedup = FixDeduplicator()
+    private var watchdogTask: Task<Void, Never>?
+    /// Erster brauchbarer Fix seit dem (Wieder-)Start der Updates
+    private(set) var firstFixAt: Date?
+    /// Empfangene, aber zu ungenaue Fixes seit dem Start der Updates (Diagnose «ungefährer Standort»)
+    private var rejectedFixes = 0
+    private var bestRejectedAccuracy: CLLocationAccuracy?
+
+    /// Laufen die klassischen `CLLocationManager`-Updates?
+    var usesClassicUpdates: Bool { classic.isRunning }
 
     /// Neue Aufzeichnung. `keepPoints == false` (Privatmodus): nur Distanz, kein Track.
     func start(at date: Date = Date(), keepPoints: Bool) {
@@ -162,7 +182,34 @@ final class TripRecorder {
     private func startUpdates() {
         isRunning = true
         lastError = nil
+        dedup.reset()
+        firstFixAt = nil
+        rejectedFixes = 0
+        bestRejectedAccuracy = nil
+        let begun = Date()
+        classic.onLocations = { [weak self] locations in
+            guard let self, self.isRunning else { return }
+            for location in locations { self.ingest(location) }
+        }
+        classic.onError = { [weak self] text in
+            self?.lastError = text
+        }
+        let appActive = UIApplication.shared.applicationState == .active
+        if FixWatchdog.needsClassicAtStart(appActive: appActive) {
+            // Zuerst die klassischen Updates: sie halten die im Hintergrund geweckte App wach
+            classic.start(accuracy: kCLLocationAccuracyBestForNavigation, distanceFilter: kCLDistanceFilterNone)
+            DetectionLog.shared.add("Aufzeichnung: App \(LocationDiagnosis.appState) – zusätzlich klassische "
+                                    + "Standort-Updates gestartet (" + LocationDiagnosis.summary(classic) + ")")
+        }
         session = CLBackgroundActivitySession()
+        watchdogTask = Task { [weak self] in
+            for checkpoint in FixWatchdog.checkpoints {
+                let wait = begun.addingTimeInterval(checkpoint).timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, let self, self.isRunning else { return }
+                if !self.runWatchdog(begun: begun) { return }
+            }
+        }
         task = Task { [weak self] in
             do {
                 let updates = CLLocationUpdate.liveUpdates(.automotiveNavigation)
@@ -182,18 +229,66 @@ final class TripRecorder {
     }
 
     private func stopUpdates() {
+        watchdogTask?.cancel()
+        watchdogTask = nil
         task?.cancel()
         task = nil
         session?.invalidate()
         session = nil
+        classic.stop()
         isRunning = false
         lastStationary = false
     }
 
+    /// Wächter: kein Fix seit `begun` → melden und klassische Updates zuschalten.
+    /// Rückgabe: weiter prüfen (`false`, sobald ein Fix da ist).
+    private func runWatchdog(begun: Date) -> Bool {
+        let elapsed = Date().timeIntervalSince(begun)
+        let decision = FixWatchdog.decide(elapsed: elapsed, hasFix: firstFixAt != nil,
+                                          classicRunning: classic.isRunning)
+        switch decision {
+        case .hasFix:
+            return false
+        case .waiting:
+            return true
+        case .startClassic:
+            classic.start(accuracy: kCLLocationAccuracyBestForNavigation, distanceFilter: kCLDistanceFilterNone)
+            DetectionLog.shared.add(watchdogText(elapsed: elapsed) + "; klassische Standort-Updates zugeschaltet")
+        case .classicRunning:
+            DetectionLog.shared.add(watchdogText(elapsed: elapsed) + "; klassische Standort-Updates laufen bereits")
+        }
+        return true
+    }
+
+    private func watchdogText(elapsed: TimeInterval) -> String {
+        let minutes = Int(elapsed / 60)
+        let after = elapsed >= 120 ? "\(minutes) min" : "\(Int(elapsed)) s"
+        var text = "Aufzeichnung: kein GPS-Fix \(after) nach dem Start – " + LocationDiagnosis.summary(classic)
+            + ", App \(LocationDiagnosis.appState)"
+        if rejectedFixes > 0 {
+            let best = bestRejectedAccuracy.map { " (bester ± \(Int($0.rounded())) m)" } ?? ""
+            text += "; \(rejectedFixes) Fix(es) zu ungenau\(best)"
+        }
+        if let lastError { text += "; Fehler: \(lastError)" }
+        if classic.accuracyAuthorization == .reducedAccuracy {
+            text += " – «Genauer Standort» ist aus (Einstellungen › odovio › Standort)"
+        }
+        return text
+    }
+
     private func ingest(_ location: CLLocation) {
         let acc = location.horizontalAccuracy
-        guard acc >= 0, acc <= Self.maxAccuracy else { return }
+        guard acc >= 0, acc <= Self.maxAccuracy else {
+            if acc >= 0 {
+                rejectedFixes += 1
+                bestRejectedAccuracy = min(bestRejectedAccuracy ?? acc, acc)
+            }
+            return
+        }
         if let start = startedAt, location.timestamp < start.addingTimeInterval(-5) { return } // alter Cache-Fix
+        // Laufen beide Quellen, kommt derselbe Fix zweimal: nur einmal verarbeiten (Distanz, Protokoll, Stopp)
+        guard dedup.accept(location.timestamp) else { return }
+        if firstFixAt == nil { firstFixAt = Date() }
         let p = TrackPoint(lat: location.coordinate.latitude, lon: location.coordinate.longitude,
                            ts: location.timestamp.timeIntervalSince1970, accuracy: acc)
         defer { onLocation?(location) }
@@ -215,5 +310,105 @@ final class TripRecorder {
         distanceMeters += d
         lastPoint = p
         if keepPoints { points.append(p) }
+    }
+}
+
+/// Klassische Standort-Updates (`CLLocationManager.startUpdatingLocation`) für Aufzeichnung und Bereitschaft.
+///
+/// Mit Berechtigung «Immer» und dem Hintergrundmodus «location» (`UIBackgroundModes` in `project.yml`) dürfen sie
+/// auch aus dem Hintergrund beginnen und halten die App wach (blaue Statusanzeige). Die Updates pausieren nicht
+/// selbst (`pausesLocationUpdatesAutomatically = false`) – beendet werden sie nur mit `stop()`.
+@MainActor
+final class ClassicLocationSource: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var isRunning = false
+
+    var onLocations: (([CLLocation]) -> Void)?
+    /// Fehlertext (z. B. Standort momentan unbekannt, Zugriff verweigert)
+    var onError: ((String) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+    }
+
+    var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
+    var accuracyAuthorization: CLAccuracyAuthorization { manager.accuracyAuthorization }
+
+    /// - Parameters:
+    ///   - accuracy: Aufzeichnung `kCLLocationAccuracyBestForNavigation`, Bereitschaft gröber
+    ///   - distanceFilter: Aufzeichnung `kCLDistanceFilterNone` – die Stopp-Erkennung braucht auch Fixes im Stand
+    ///     (Geschwindigkeit 0), Zittern filtert `TripRecorder`
+    func start(accuracy: CLLocationAccuracy, distanceFilter: CLLocationDistance) {
+        manager.activityType = .automotiveNavigation
+        manager.desiredAccuracy = accuracy
+        manager.distanceFilter = distanceFilter
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        guard !isRunning else { return }
+        isRunning = true
+        manager.startUpdatingLocation()
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+    }
+
+    // MARK: CLLocationManagerDelegate (nicht isoliert → auf den MainActor wechseln)
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        Task { @MainActor in
+            guard self.isRunning else { return }
+            self.onLocations?(locations)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let text = error.localizedDescription
+        Task { @MainActor in
+            guard self.isRunning else { return }
+            self.onError?(text)
+        }
+    }
+}
+
+/// Texte fürs Erkennungsprotokoll: Standortberechtigung, genauer/ungefährer Standort, App-Zustand.
+@MainActor
+enum LocationDiagnosis {
+    static var appState: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "im Vordergrund"
+        case .inactive: return "inaktiv"
+        case .background: return "im Hintergrund"
+        @unknown default: return "unbekannt"
+        }
+    }
+
+    static func authorization(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .authorizedAlways: return "Immer"
+        case .authorizedWhenInUse: return "Beim Verwenden"
+        case .denied: return "abgelehnt"
+        case .restricted: return "eingeschränkt"
+        case .notDetermined: return "nicht gefragt"
+        @unknown default: return "unbekannt"
+        }
+    }
+
+    static func accuracy(_ accuracy: CLAccuracyAuthorization) -> String {
+        switch accuracy {
+        case .fullAccuracy: return "genau"
+        case .reducedAccuracy: return "ungefähr"
+        @unknown default: return "unbekannt"
+        }
+    }
+
+    /// z. B. «Standort «Immer», genau»
+    static func summary(_ source: ClassicLocationSource) -> String {
+        "Standort «\(authorization(source.authorizationStatus))», \(accuracy(source.accuracyAuthorization))"
     }
 }

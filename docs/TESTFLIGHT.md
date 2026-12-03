@@ -165,6 +165,46 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   bzw. nach dem Öffnen «Anreicherung wird nachgeholt» – und nie mehr «die vorherige Fahrt wird noch
   abgeschlossen». Eine Fahrt während laufender Anreicherung bearbeiten → «Anreicherung verworfen …».
 
+## Start im Hintergrund: kein GPS → «zu kurz» (Korrektur nach TestFlight 0.3.1)
+
+- Fehler 0.3.1 (iOS 27.2.1, Automatik an, CarPlay + Bluetooth, Standort «Immer»): Starts mit «App inaktiv» bzw.
+  «im Vordergrund» meldeten «erster GPS-Fix nach 0 s»; Starts mit **«App im Hintergrund»** (Weck-Ereignis,
+  Audio-Route geändert, teils «Fahrzeugbuch gesperrt») bekamen **keinen einzigen Fix** und wurden nach 24–30 min
+  Fahrt als «Fahrt verworfen: zu kurz (0.00 km, 1450 s …)» weggeworfen – Hauptgrund für «gar keine Fahrten mehr».
+- Ursache: `TripRecorder` nutzte nur `CLLocationUpdate.liveUpdates` + `CLBackgroundActivitySession`. Beide lassen
+  sich nur im Vordergrund verlässlich beginnen; im Hintergrund begonnen kam nichts.
+- Neu: Start ausserhalb des Vordergrunds (`applicationState != .active`) → zusätzlich klassische Updates
+  (`ClassicLocationSource`: `CLLocationManager`, `allowsBackgroundLocationUpdates`,
+  `pausesLocationUpdatesAutomatically = false`, `.automotiveNavigation`, `BestForNavigation`, ohne Distanzfilter,
+  blaue Statusanzeige; mit «Immer» und `UIBackgroundModes: location` aus dem Hintergrund erlaubt). Beide Quellen
+  laufen in dieselbe Punkt-Verarbeitung; `FixDeduplicator` verwirft gleiche/ältere Fixes (kein Doppelzählen).
+  Die klassischen Updates laufen bis zum Stopp. Gleiches für die Bereitschaft (`BackgroundStandby`, grobe
+  Genauigkeit, nur zum Wachhalten).
+- Wächter (`FixWatchdog`): kein Fix 60 s nach dem Start → Protokoll «Aufzeichnung: kein GPS-Fix 60 s nach dem
+  Start – Standort «Immer», genau/ungefähr, App …; n Fix(es) zu ungenau …» und klassische Updates zuschalten
+  (auch im Vordergrund); nach 5 min ohne Fix erneut gemeldet. «Erster GPS-Fix» nennt zusätzlich «klassische
+  Standort-Updates aktiv».
+- Verwerfen (`TripKeepRule`): Mindestwerte (0,3 km / 90 s) nur noch für **reine Bewegungsstarts**. Über CarPlay,
+  ein gelerntes Bluetooth-Gerät oder den Kurzbefehl «Auto verbunden» gestartete Fahrten ab 3 min werden nie
+  verworfen: ohne Fix als Entwurf mit km aus der km-Kette (`km_estimated`, keine GPS-Distanz), Notiz «ohne GPS
+  aufgezeichnet – km prüfen»; mit Fix, aber < 0,3 km: Notiz «GPS unvollständig aufgezeichnet – km prüfen».
+  Manuelle Fahrten ohne Fix erhalten dieselbe Notiz. Protokoll: «Fahrt ohne GPS behalten …» bzw. beim Verwerfen
+  der Grund («reiner Bewegungsstart …» / «… kürzer als 3 min»).
+- Route im Hintergrund: Die App setzt weiterhin **keine** Audio-Kategorie. `ambient` + `mixWithOthers` würde
+  dieselben Ausgänge melden wie die Standard-Kategorie (beides reine Wiedergabe-Kategorien) – kein Gewinn. Zeigt
+  die Route im Auto «Lautsprecher», ist das Auto nicht als Audio-Ausgang verbunden (nur Freisprechen, verbindet
+  später, kein Bluetooth). Die App zählt solche Fahrten (`RouteWithoutCarStats`, 14 Tage, je Fahrt einmal) und
+  zeigt ab 3 – solange «Auto verbunden» nicht genutzt wurde – einen Tipp im Protokoll (höchstens 1× täglich),
+  in «Auto erkennen über» und oben im Erkennungsprotokoll; der geteilte Protokoll-Kopf nennt die Anzahl.
+- Gerätetest: Protokoll löschen, App **nicht** öffnen, iPhone gesperrt, mit dem Auto losfahren (≥ 5 min). Erwartet
+  bei Start im Hintergrund: «Aufzeichnung: App im Hintergrund – zusätzlich klassische Standort-Updates gestartet
+  (Standort «Immer», genau)», danach «erster GPS-Fix nach … s (klassische Standort-Updates aktiv)» und beim
+  Abschluss «Entwurf gespeichert … km … geschätzt» mit plausibler Distanz. Gegenprobe Wächter: Einstellungen ›
+  odovio › Standort › «Genauer Standort» aus → Meldung «kein GPS-Fix 60 s … ungefähr … zu ungenau … «Genauer
+  Standort» ist aus» (danach wieder einschalten). Bleibt eine über die Auto-Verbindung gestartete Fahrt ≥ 3 min
+  trotzdem ohne Fix, erscheint sie als Entwurf «ohne GPS aufgezeichnet – km prüfen» mit der Mitteilung «Fahrt
+  ohne GPS erkannt – km prüfen» statt «verworfen: zu kurz».
+
 ## Fahrzeug teilen (Servermodus, docs/FAHRZEUG-TEILEN.md)
 
 - **Teilen (Verwalter):** Fahrzeug › Menü (Teilen-Symbol) › «Teilen …»: Rolle («Bearbeiten»/«Nur lesen»),

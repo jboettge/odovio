@@ -80,6 +80,15 @@ struct CarConnection: Equatable {
         case bluetooth
         /// Kurzbefehl «Auto verbunden» (Kurzbefehle-Automation «Bluetooth/CarPlay verbindet»)
         case shortcut
+
+        /// Bezeichnung fürs Erkennungsprotokoll
+        var label: String {
+            switch self {
+            case .carPlayScene, .carPlayRoute: return "CarPlay"
+            case .bluetooth: return "Bluetooth"
+            case .shortcut: return "Kurzbefehl «Auto verbunden»"
+            }
+        }
     }
 
     var kind: Kind
@@ -275,6 +284,50 @@ enum CarConnectionEvent {
     case disconnected(CarConnection)
 }
 
+/// Zählt, wie oft iOS im Hintergrund «im Auto» meldete, die Audio-Route aber keinen Auto-Ausgang zeigte (meist nur
+/// «Lautsprecher»): Auto nur zum Freisprechen verbunden, Autoradio verbindet erst später oder gar kein Bluetooth.
+/// Ab `tipThreshold` Fahrten in `window` empfiehlt die App die Kurzbefehle-Automation (reine Logik, testbar).
+struct RouteWithoutCarStats: Codable, Equatable {
+    /// Betrachteter Zeitraum
+    static let window: TimeInterval = 14 * 86400
+    /// Mehrere Weck-Ereignisse derselben Fahrt zählen einmal
+    static let minSpacing: TimeInterval = 1800
+    /// Ab so vielen Fahrten Tipp zeigen
+    static let tipThreshold = 3
+    /// Tipp im Protokoll höchstens so oft
+    static let logTipInterval: TimeInterval = 86400
+
+    /// Zeitpunkte der gezählten Ereignisse (älteste zuerst, nur innerhalb `window`)
+    var events: [Date] = []
+    var lastLogTipAt: Date?
+
+    /// Ereignis zählen. Rückgabe: gezählt (`false` innert `minSpacing` nach dem letzten – gleiche Fahrt).
+    mutating func record(at now: Date) -> Bool {
+        events = events.filter { now.timeIntervalSince($0) < Self.window }
+        if let last = events.last, now.timeIntervalSince(last) < Self.minSpacing { return false }
+        events.append(now)
+        return true
+    }
+
+    func count(now: Date) -> Int {
+        events.filter { now.timeIntervalSince($0) < Self.window }.count
+    }
+
+    /// Tipp «Kurzbefehl einrichten» zeigen? Nicht, wenn der Kurzbefehl «Auto verbunden» im Zeitraum lief.
+    func showsTip(now: Date, shortcutUsedAt: Date?) -> Bool {
+        if let used = shortcutUsedAt, now.timeIntervalSince(used) < Self.window { return false }
+        return count(now: now) >= Self.tipThreshold
+    }
+
+    /// Tipp jetzt ins Protokoll schreiben? (höchstens einmal je `logTipInterval`, merkt sich den Zeitpunkt)
+    mutating func takeLogTip(now: Date, shortcutUsedAt: Date?) -> Bool {
+        guard showsTip(now: now, shortcutUsedAt: shortcutUsedAt) else { return false }
+        if let last = lastLogTipAt, now.timeIntervalSince(last) < Self.logTipInterval { return false }
+        lastLogTipAt = now
+        return true
+    }
+}
+
 /// Einstellung «Auto erkennen über» und Beobachtung der Audio-Route / CarPlay-Szene.
 ///
 /// - Die Route (`AVAudioSession.sharedInstance().currentRoute`) wird bei jedem Weck-Ereignis der Automatik
@@ -282,6 +335,12 @@ enum CarConnectionEvent {
 ///   keine App, wenn sich ein Bluetooth-Gerät verbindet. Ein Auto, das nur zum Freisprechen (HFP) verbunden
 ///   ist, erscheint ohne Anruf meist nicht unter `outputs`. `availableInputs` würde es zeigen, verlangt aber die
 ///   Kategorie `playAndRecord` (Mikrofon-Session der App) – bewusst nicht genutzt.
+/// - Keine Audio-Kategorie gesetzt (Standard `soloAmbient`, Session nie aktiviert): `currentRoute` meldet die
+///   Ausgabe-Route des Systems für eine Wiedergabe-Kategorie. `ambient` (+ `mixWithOthers`) würde dieselben
+///   Ausgänge melden (beides reine Wiedergabe-Kategorien, gleiches Routing) – es brächte im Hintergrund keine
+///   zuverlässigere Route, nur eine Änderung ohne Nutzen. Zeigt die Route im Auto «Lautsprecher», ist das Auto
+///   nicht als Audio-Ausgang (A2DP/CarPlay) verbunden – dagegen hilft nur der Kurzbefehl; die App zählt solche
+///   Fälle (`RouteWithoutCarStats`) und empfiehlt ihn.
 /// - Verlässliches Signal: Kurzbefehl «Auto verbunden»/«Auto getrennt» aus einer Kurzbefehle-Automation
 ///   (Bluetooth/CarPlay «Verbindet»/«Trennt»), gespeichert als `ShortcutCarConnection` (siehe docs/TESTFLIGHT.md).
 /// - Datenschutz: Gelesen werden nur Typ, Name und UID der Audio-Ausgänge; kein CoreBluetooth, keine
@@ -313,6 +372,18 @@ final class CarConnectionMonitor {
 
     /// Verbindung per Kurzbefehl «Auto verbunden» (gültig, nicht abgelaufen; Anzeige)
     private(set) var shortcutConnection: ShortcutCarConnection?
+    /// Letzter Aufruf von «Auto verbunden» (auch nach «Auto getrennt»): Kurzbefehl ist eingerichtet
+    private(set) var shortcutUsedAt: Date?
+    /// Hintergrund-Prüfungen «im Auto» mit Route ohne Auto (Tipp Kurzbefehl)
+    private(set) var routeWithoutCar: RouteWithoutCarStats
+
+    /// Tipp «Kurzbefehle-Automation einrichten» anzeigen (Einstellungen, Protokoll)
+    var routeWithoutCarTipVisible: Bool {
+        routeWithoutCar.showsTip(now: Date(), shortcutUsedAt: shortcutUsedAt)
+    }
+
+    /// Anzahl Fahrten in den letzten 14 Tagen, bei denen die Route im Hintergrund kein Auto zeigte
+    var routeWithoutCarCount: Int { routeWithoutCar.count(now: Date()) }
 
     @ObservationIgnored var onEvent: ((CarConnectionEvent) -> Void)?
     /// Zuletzt «im Auto» laut iOS (Ablauf der Kurzbefehl-Verbindung); setzt der `TripCoordinator`
@@ -324,6 +395,8 @@ final class CarConnectionMonitor {
         static let devices = "carDetectionDevices"
         static let carPlayVehicle = "carDetectionCarPlayVehicle"
         static let shortcut = "carDetectionShortcutConnection"
+        static let shortcutUsed = "carDetectionShortcutUsedAt"
+        static let routeWithoutCar = "carDetectionRouteWithoutCar"
     }
 
     private init() {
@@ -338,6 +411,9 @@ final class CarConnectionMonitor {
         carPlayVehicleId = defaults.string(forKey: Keys.carPlayVehicle)
         shortcutConnection = defaults.data(forKey: Keys.shortcut)
             .flatMap { try? JSONDecoder().decode(ShortcutCarConnection.self, from: $0) }
+        shortcutUsedAt = defaults.object(forKey: Keys.shortcutUsed) as? Date
+        routeWithoutCar = defaults.data(forKey: Keys.routeWithoutCar)
+            .flatMap { try? JSONDecoder().decode(RouteWithoutCarStats.self, from: $0) } ?? RouteWithoutCarStats()
         current = nil
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { _ in
@@ -358,6 +434,9 @@ final class CarConnectionMonitor {
         if storedVehicle != carPlayVehicleId { carPlayVehicleId = storedVehicle }
         shortcutConnection = defaults.data(forKey: Keys.shortcut)
             .flatMap { try? JSONDecoder().decode(ShortcutCarConnection.self, from: $0) }
+        shortcutUsedAt = defaults.object(forKey: Keys.shortcutUsed) as? Date
+        routeWithoutCar = defaults.data(forKey: Keys.routeWithoutCar)
+            .flatMap { try? JSONDecoder().decode(RouteWithoutCarStats.self, from: $0) } ?? routeWithoutCar
         mode = defaults.string(forKey: Keys.mode).flatMap(CarDetectionMode.init(rawValue:)) ?? .off
         refresh(emit: false)
     }
@@ -411,7 +490,27 @@ final class CarConnectionMonitor {
     /// «Auto verbunden» merken (ohne Ereignis – der Coordinator entscheidet über den Start).
     func setShortcutConnection(vehicleId: String?, vehicleName: String?, at date: Date = Date()) {
         storeShortcut(ShortcutCarConnection(connectedAt: date, vehicleId: vehicleId, vehicleName: vehicleName))
+        shortcutUsedAt = date
+        UserDefaults.standard.set(date, forKey: Keys.shortcutUsed)
         refresh(emit: false)
+    }
+
+    /// Hintergrund-Prüfung: iOS meldet «im Auto», die Route zeigt aber kein Auto (meist «Lautsprecher»). Zählt je
+    /// Fahrt einmal; Rückgabe = Text fürs Protokoll (Zählung bzw. Tipp) oder `nil` (gleiche Fahrt schon gezählt).
+    func noteRouteWithoutCar(now: Date = Date()) -> String? {
+        var stats = routeWithoutCar
+        guard stats.record(at: now) else { return nil }
+        let tip = stats.takeLogTip(now: now, shortcutUsedAt: shortcutUsedAt)
+        routeWithoutCar = stats
+        UserDefaults.standard.set(try? JSONEncoder().encode(stats), forKey: Keys.routeWithoutCar)
+        let count = stats.count(now: now)
+        var text = "Route im Hintergrund ohne Auto-Ausgang, obwohl iOS «im Auto» meldet (\(count)-mal in 14 Tagen)"
+        if tip {
+            text += " – Tipp: Kurzbefehle-Automation «Auto verbunden»/«Auto getrennt» einrichten "
+                + "(Einstellungen › Fahrtenbuch › Auto erkennen über); ohne sie erkennt die App dieses Auto im "
+                + "Hintergrund oft nicht"
+        }
+        return text
     }
 
     /// «Auto getrennt»: Rückgabe = es war eine Kurzbefehl-Verbindung gespeichert.

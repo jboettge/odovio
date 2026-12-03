@@ -7,8 +7,10 @@ import UIKit
 /// eine später verbundene Freisprechanlage bliebe unbemerkt.
 ///
 /// - Wach halten wie die Aufzeichnung (`TripRecorder`): `CLBackgroundActivitySession` und ein
-///   `CLLocationUpdate.liveUpdates`-Strom; dazu eine kurze `beginBackgroundTask`-Frist als Brücke. Die
-///   Standorte werden nicht ausgewertet, nicht gespeichert und nicht protokolliert.
+///   `CLLocationUpdate.liveUpdates`-Strom; dazu eine kurze `beginBackgroundTask`-Frist als Brücke. Ausserhalb
+///   des Vordergrunds (der Normalfall) zusätzlich klassische Updates (`ClassicLocationSource`, grobe Genauigkeit):
+///   `liveUpdates` lieferten bei Start im Hintergrund in TestFlight 0.3.1 nichts – die App wurde dann trotz
+///   Bereitschaft suspendiert. Die Standorte werden nicht ausgewertet, nicht gespeichert und nicht protokolliert.
 /// - Akku: nur wenn iOS «im Auto» meldet (bzw. nach Kurzbefehl «Auto verbunden»), endet beim ersten Ergebnis,
 ///   spätestens nach `maxDuration`. Nach einer erfolglosen Bereitschaft pausiert sie (`cooldown`), damit
 ///   Zug-/Busfahrten das GPS nicht dauernd einschalten.
@@ -26,6 +28,9 @@ final class BackgroundStandby {
     private(set) var isActive = false
     private var session: CLBackgroundActivitySession?
     private var updatesTask: Task<Void, Never>?
+    /// Klassische Updates (nur ausserhalb des Vordergrunds) – halten die App wach
+    private let classic = ClassicLocationSource()
+    private var updatesLogged = false
     private var loopTask: Task<Void, Never>?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var startedAt: Date?
@@ -51,16 +56,20 @@ final class BackgroundStandby {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Verbindung zum Auto prüfen") {
             Task { @MainActor in BackgroundStandby.shared.endBackgroundTask() }
         }
+        updatesLogged = false
+        if UIApplication.shared.applicationState != .active {
+            classic.onLocations = { locations in
+                guard !locations.isEmpty else { return }
+                BackgroundStandby.shared.noteUpdates(source: "klassisch")
+            }
+            classic.start(accuracy: kCLLocationAccuracyHundredMeters, distanceFilter: kCLDistanceFilterNone)
+        }
         session = CLBackgroundActivitySession()
         updatesTask = Task {
-            var logged = false
             do {
                 for try await update in CLLocationUpdate.liveUpdates(.automotiveNavigation) {
                     if Task.isCancelled { break }
-                    if !logged && update.location != nil {
-                        logged = true
-                        DetectionLog.shared.add("Bereitschaft: Standort-Updates laufen (App bleibt wach)")
-                    }
+                    if update.location != nil { BackgroundStandby.shared.noteUpdates(source: "liveUpdates") }
                 }
             } catch {
                 DetectionLog.shared.add("Bereitschaft: keine Standort-Updates (\(error.localizedDescription))")
@@ -108,7 +117,15 @@ final class BackgroundStandby {
         updatesTask = nil
         session?.invalidate()
         session = nil
+        classic.stop()
         endBackgroundTask()
+    }
+
+    /// Erstes Standort-Update der Bereitschaft einmal protokollieren (zeigt, dass die App wach bleibt).
+    private func noteUpdates(source: String) {
+        guard isActive, !updatesLogged else { return }
+        updatesLogged = true
+        DetectionLog.shared.add("Bereitschaft: Standort-Updates laufen (App bleibt wach, \(source))")
     }
 
     private func endBackgroundTask() {

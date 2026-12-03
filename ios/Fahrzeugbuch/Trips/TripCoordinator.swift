@@ -99,9 +99,6 @@ final class TripCoordinator {
         static let vehicleWarningAt = "tripVehicleWarningAt"
     }
 
-    /// Auto-Fahrten unter dieser Distanz/Dauer gelten als Fehlalarm (Bus, Umparkieren)
-    static let minAutoDistanceKm = 0.3
-    static let minAutoDuration: TimeInterval = 90
     /// Laufende Aufzeichnung, die älter ist, wird nach einem Neustart abgeschlossen statt fortgesetzt
     static let maxResumeAge: TimeInterval = 12 * 3600
     /// Begründung für automatisch erfasste Fahrten in bereits abgeschlossenen Monaten (Server verlangt ≥ 10 Zeichen)
@@ -574,7 +571,13 @@ final class TripCoordinator {
             let detail = lastError ?? "Fahrt beendet – zu kurz, nichts gespeichert."
             return ActionOutcome(ok: false, short: "Fahrt beendet", detail: detail, notify: lastError != nil)
         }
-        let km = TripNotifications.kmText(trip.distanceGps ?? 0)
+        guard let gps = trip.distanceGps else {
+            return ActionOutcome(ok: true, short: "Fahrt beendet · ohne GPS",
+                                 detail: "Fahrt beendet, aber ohne GPS aufgezeichnet. Bitte im Fahrtenbuch den "
+                                    + "Tachostand eintragen und bestätigen.",
+                                 notify: true)
+        }
+        let km = TripNotifications.kmText(gps)
         return ActionOutcome(ok: true, short: "Fahrt beendet · \(km)",
                              detail: "Fahrt beendet (ca. \(km)). Bitte im Fahrtenbuch prüfen, Tachostand eintragen "
                                 + "und bestätigen.",
@@ -596,8 +599,10 @@ final class TripCoordinator {
 
     /// - Parameter explicitStore: Fahrzeugbuch der Fahrt (geteiltes Fahrzeug eines anderen Fahrzeugbuchs);
     ///   `nil` = geöffnetes Fahrzeugbuch.
+    /// - Parameter carConnection: Automatik über CarPlay/Bluetooth/Kurzbefehl gestartet (`TripKeepRule`)
     private func startRecording(vehicle: Vehicle, privateMode: Bool, source: String,
-                                in explicitStore: TenantStore? = nil) async {
+                                in explicitStore: TenantStore? = nil,
+                                carConnection: CarConnection.Kind? = nil) async {
         lastError = nil
         #if DEBUG
         if Demo.isActive {
@@ -634,9 +639,10 @@ final class TripCoordinator {
         let now = Date()
         recorder.splitsOnGap = source == "auto"
         recorder.start(at: now, keepPoints: !privateMode)
-        let a = TrackStore.ActiveRecording(tenant: store.tenant.slug, vehicleId: vehicle.id, startedAt: now,
+        var a = TrackStore.ActiveRecording(tenant: store.tenant.slug, vehicleId: vehicle.id, startedAt: now,
                                            privateMode: privateMode, source: source, distanceMeters: 0,
                                            points: [], first: nil, last: nil, finished: nil)
+        a.carConnection = carConnection?.rawValue
         active = a
         recordingStore = store
         var parkedPrevious = false
@@ -677,7 +683,8 @@ final class TripCoordinator {
         if !firstFixLogged {
             firstFixLogged = true
             let after = recordingStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
-            DetectionLog.shared.add("Aufzeichnung: erster GPS-Fix nach \(after) s")
+            DetectionLog.shared.add("Aufzeichnung: erster GPS-Fix nach \(after) s"
+                                    + (recorder.usesClassicUpdates ? " (klassische Standort-Updates aktiv)" : ""))
         }
         liveDistanceKm = (recorder.distanceMeters / 10).rounded() / 100
         detector.noteLocation(location)
@@ -842,6 +849,7 @@ final class TripCoordinator {
                                               distanceMeters: recorder.distanceMeters, points: [], first: nil,
                                               last: nil, finished: nil)
         next.lastMovingAt = recorder.lastPoint.map { Date(timeIntervalSince1970: $0.ts) }
+        next.carConnection = old.carConnection
         if !next.privateMode {
             next.first = recorder.firstPoint
             next.last = recorder.lastPoint
@@ -899,6 +907,11 @@ final class TripCoordinator {
             // iOS meldet «im Auto», aber (noch) keine Verbindung: Autoradio/CarPlay verbindet oft erst nach dem
             // Losfahren → App kurz wach halten und die Route mehrmals neu lesen
             log.add("Kein Start: iOS meldet «im Auto», aber keine Verbindung zum Auto (\(car.mode.label))")
+            // Route im Hintergrund ohne Auto-Ausgang (meist nur Lautsprecher): zählen, ab 3-mal Tipp Kurzbefehl
+            if UIApplication.shared.applicationState != .active, CarRouteMatcher.learnable(outputs).isEmpty,
+               let note = car.noteRouteWithoutCar() {
+                log.add(note)
+            }
             startStandby(reason: "warte auf Verbindung zum Auto")
             return
         }
@@ -924,7 +937,8 @@ final class TripCoordinator {
         let via = connection.map { " über \($0.name)" } ?? ""
         let cached = store.vehicle(id: vehicle.id) == nil ? " (Fahrzeugbuch gesperrt, Fahrzeug aus Zwischenspeicher)" : ""
         let other = store === current ? "" : " im Fahrzeugbuch «\(store.tenant.title)»"
-        await startRecording(vehicle: vehicle, privateMode: autoPrivateMode, source: "auto", in: store)
+        await startRecording(vehicle: vehicle, privateMode: autoPrivateMode, source: "auto", in: store,
+                             carConnection: connection?.kind)
         if isRecording && recordingSource == "auto" {
             log.add("Fahrt gestartet: «\(vehicle.name)»\(other)\(via)\(cached)")
         } else if !isRecording {
@@ -1367,14 +1381,36 @@ final class TripCoordinator {
         let track = job.track
         let span = Self.span(track.startAt, track.endAt)
         let log = DetectionLog.shared
-        // Fehlalarm der Automatik (Bus, Umparkieren) verwerfen
-        if a.source == "auto" && (track.distanceKm < Self.minAutoDistanceKm
-                                  || track.endAt.timeIntervalSince(track.startAt) < Self.minAutoDuration) {
-            let seconds = Int(track.endAt.timeIntervalSince(track.startAt))
-            log.add("Fahrt verworfen: zu kurz (" + String(format: "%.2f", track.distanceKm)
-                    + " km, \(seconds) s; Minimum \(Self.minAutoDistanceKm) km, "
-                    + "\(Int(Self.minAutoDuration)) s)")
+        // Fehlalarm der Automatik (Bus, Umparkieren) verwerfen – Mindestwerte nur für reine Bewegungsstarts; eine
+        // über die Verbindung zum Auto gestartete Fahrt ab 3 min bleibt auch ohne GPS erhalten (TestFlight 0.3.1)
+        let duration = track.endAt.timeIntervalSince(track.startAt)
+        let seconds = Int(duration)
+        let distanceText = String(format: "%.2f", track.distanceKm) + " km, \(seconds) s"
+        // Im Privatmodus ist `start` auf ~1 km gerundet, aber gesetzt, sobald ein Fix kam
+        let hasFix = track.start != nil || track.distanceKm > 0
+        let carKind = a.carConnection.flatMap(CarConnection.Kind.init(rawValue:))
+        let keep = TripKeepRule.decide(source: a.source, carConnected: a.carConnection != nil,
+                                       distanceKm: track.distanceKm, duration: duration, hasFix: hasFix)
+        let via: String = carKind.map { "über \($0.label)" } ?? (a.carConnection.map { "über \($0)" } ?? "")
+        switch keep {
+        case .discard:
+            let why: String = a.carConnection != nil
+                ? "Start \(via), aber kürzer als \(Int(TripKeepRule.carConfirmedMinDuration / 60)) min"
+                : "reiner Bewegungsstart ohne Verbindung zum Auto"
+            log.add("Fahrt verworfen: zu kurz (\(distanceText); Minimum \(TripKeepRule.minDistanceKm) km, "
+                    + "\(Int(TripKeepRule.minDuration)) s; \(why))")
             return nil
+        case .keepWithoutGPS:
+            let minMinutes = Int(TripKeepRule.carConfirmedMinDuration / 60)
+            let why: String = a.source == "auto" ? "Start \(via), mindestens \(minMinutes) min" : "manuell gestartet"
+            log.add("Fahrt ohne GPS behalten (\(distanceText)): \(why) – Entwurf mit km aus der km-Kette "
+                    + "(geschätzt), bitte km prüfen")
+        case .keepIncompleteGPS:
+            let minMinutes = Int(TripKeepRule.carConfirmedMinDuration / 60)
+            log.add("Fahrt mit lückenhaftem GPS behalten (\(distanceText)): Start \(via), mindestens "
+                    + "\(minMinutes) min – bitte km prüfen")
+        case .keep:
+            break
         }
         guard let settings else { return nil }
         let store = await resolveStore(a.tenant)
@@ -1397,16 +1433,23 @@ final class TripCoordinator {
             trip.driverName = settings.displayName ?? settings.auth.userName
             trip.driverSub = UserDefaults.standard.string(forKey: "dataOwnerSub")
         }
-        trip.distanceGps = track.distanceKm
+        // Ohne GPS keine (falsche) 0-km-Distanz speichern
+        trip.distanceGps = keep == .keepWithoutGPS ? nil : track.distanceKm
         trip.trackHash = track.hash
 
         // Tacho bleibt massgebend: Vorschlag ab letztem bekannten Stand, als Schätzung gekennzeichnet (U3);
         // Auto-Bestätigung greift dann nicht, der Abschluss verlangt den abgelesenen Stand. `lastKnownKm` zählt
         // auch unbestätigte Entwürfe – die Warteschlange speichert ältere Fahrten zuerst, die Kette stimmt.
+        // Ohne (vollständiges) GPS: km-Beginn aus der km-Kette, km-Ende vorerst gleich – der Nutzer trägt den Tacho ein.
         if let store, store.vehicle(id: a.vehicleId) != nil {
             let km = store.lastKnownKm(for: a.vehicleId)
             trip.kmStart = km
             trip.kmEnd = km + Int(track.distanceKm.rounded())
+            trip.kmEstimated = true
+        }
+        if keep != .keep {
+            // Auch ohne lesbares Fahrzeug (gesperrtes Fahrzeugbuch) als Schätzung markieren: keine Auto-Bestätigung
+            // durch eine Regel, der Abschluss verlangt den abgelesenen Stand
             trip.kmEstimated = true
         }
 
@@ -1415,10 +1458,13 @@ final class TripCoordinator {
         }
 
         var reason: String?
+        var notes: [String] = []
         if let store, store.isMonthClosed(vehicleId: a.vehicleId, month: LogbookRules.month(track.startAt)) {
-            trip.note = "Nachtrag nach Monatsabschluss"
+            notes.append("Nachtrag nach Monatsabschluss")
             reason = Self.lateEntryReason
         }
+        if let note = keep.note { notes.append(note) }
+        if !notes.isEmpty { trip.note = notes.joined(separator: " · ") }
 
         // Lokale Stufen (Regel, Kalender, Muster); das LLM folgt mit der Anreicherung
         if let store, let s = await suggestion(for: trip, store: store, endPoint: track.end, allowLLM: false) {
@@ -1441,12 +1487,14 @@ final class TripCoordinator {
                 text += ", km \(from)–\(to) geschätzt"
             }
             if let s = saved.suggestionSource { text += ", Vorschlag (\(s))" }
+            if let note = keep.note { text += " (\(note))" }
             log.add(text)
             if a.source == "auto" {
                 await TripNotifications.shared.notifyDetected(saved, tenant: a.tenant)
             }
             refreshReminders()
-            if enrichmentAvailable(privateMode: a.privateMode) {
+            // Ohne GPS gibt es nichts anzureichern (kein Track, kein Start/Ziel)
+            if keep != .keepWithoutGPS, enrichmentAvailable(privateMode: a.privateMode) {
                 enqueueEnrichment(EnrichJob(tripId: saved.id, tenant: a.tenant, startedAt: track.startAt,
                                             source: a.source, privateMode: a.privateMode, points: track.points,
                                             start: track.start, end: track.end, baseline: saved, catchUp: false))

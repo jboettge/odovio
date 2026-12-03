@@ -60,6 +60,10 @@ final class TrackStore {
         var finished: RecordedTrack?
         /// Zeit des letzten Bewegungspunkts (auch im Privatmodus; ältere Dateien: `nil` → `last.ts`)
         var lastMovingAt: Date?
+        /// Automatik über eine Verbindung zum Auto gestartet (`CarConnection.Kind.rawValue`: CarPlay, Bluetooth,
+        /// Kurzbefehl); `nil` = reiner Bewegungsstart bzw. manuell (ältere Dateien: `nil`). Solche Fahrten werden
+        /// ab 3 min nie verworfen (`TripKeepRule`).
+        var carConnection: String?
 
         /// Letzte Bewegung (für Fortsetzen/Abschliessen nach einem Neustart)
         var lastMovement: Date {
