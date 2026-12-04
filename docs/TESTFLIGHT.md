@@ -205,6 +205,42 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   trotzdem ohne Fix, erscheint sie als Entwurf «ohne GPS aufgezeichnet – km prüfen» mit der Mitteilung «Fahrt
   ohne GPS erkannt – km prüfen» statt «verworfen: zu kurz».
 
+## Bestätigen: wischen und km rückwärts (Wünsche nach TestFlight 0.3.2)
+
+- **Wischen:** «Fahrten bestätigen» (`TripReviewView`) zeigt die offenen Fahrten als Seiten (chronologisch, später
+  erkannte hinten angehängt): seitlich wischen, oben «2 von 5» mit Vor/Zurück (VoiceOver: anpassbares Element,
+  nach oben/unten wischen). Eingaben (Kategorie, Zweck, Kunde, km-Stand) gelten **je Fahrt** und bleiben beim
+  Wischen erhalten; die Tastatur schliesst beim Seitenwechsel. Bestätigte Fahrten fallen weg, angezeigt wird die
+  nächste danach (sonst die letzte davor). «Überspringen» entfällt (Weiter-Pfeil/Wischen).
+- **km rückwärts** (`KmChain`, Tests `KmChainTests`): Ist nach offenen Fahrten mit geschätzten km ein
+  **abgelesener** Stand bekannt (km-Beginn einer späteren nicht geschätzten Fahrt – auch einer fremden beim
+  geteilten Fahrzeug –, km-Stand oder Tankvorgang, deren ganzer Tag zwischen zwei Fahrten liegt), schlägt die App
+  rückwärts vor: km-Ende = Stand danach, km-Beginn = km-Ende − Strassendistanz (sonst GPS, gerundet). Ohne Distanz
+  nur das km-Ende (Kette endet dort). Am Anfang der Kette Vergleich mit dem Stand davor: Abweichung bis
+  max(3 km, 5 %) wird angeglichen (lückenlos), darüber **Konflikt** («Passt nicht zur Kette davor … Lücke/
+  Überschneidung … Bitte Tacho prüfen») – dann wird nichts vorbelegt, der Nutzer kann die Rückwärtskette per
+  Schalter/Knopf trotzdem übernehmen (die Lücke bleibt sichtbar).
+- Nie angefasst: abgelesene, bestätigte und gesperrte Fahrten, Fahrten in abgeschlossenen Monaten, fremde Fahrten,
+  Fahrzeuge ohne Schreibrecht. Eine bestätigte, noch geschätzte Fahrt unterbricht die Kette – ausser ihr km-Ende
+  passt genau zur Kette (z. B. eben mit dem Vorschlag bestätigt), dann läuft sie über deren km-Beginn weiter (die
+  Reihenfolge des Bestätigens spielt so keine Rolle). Vorschläge werden **nicht automatisch gespeichert** (Entscheid: kein stilles
+  Umschreiben anderer Entwürfe, laufende Anreicherung würde sonst verworfen, keine zusätzlichen Sync-Ops; die
+  Vorschläge rechnen sich bei jeder Änderung neu). Übernommen wird erst beim Bestätigen bzw. Sichern der Fahrt.
+- Review: Karte «Vorschlag: 1’004 km → 1’014 km – rückwärts aus abgelesenem Stand vom …». «OK» ohne Eingabe
+  übernimmt den Vorschlag, die Fahrt bleibt «geschätzt»; «Als abgelesen übernehmen» setzt den km-Stand Ende ein
+  (dann abgelesen). Eingabe eines Stands Ende: km-Beginn wird rückwärts gerechnet (Eingabe − Distanz), wenn die
+  Fahrt davor offen ist; nach einer abgelesenen Vorfahrt bleibt die Kette lückenlos (ausser Toleranz → Hinweis,
+  km-Beginn unverändert, Schalter «Kilometerstand Beginn rückwärts rechnen»). Formular: ohne Konflikt vorbelegt
+  (weiterhin geschätzt, «Tacho abgelesen – Werte stimmen» wie bisher), mit Konflikt Hinweis + «Rückwärtskette
+  übernehmen».
+- Gerätetest (Lokal- und Servermodus): drei Fahrten automatisch erfassen lassen, in «Fahrten bestätigen» zur
+  letzten wischen (Eingaben auf Seite 1 vorher teilweise ausfüllen – müssen beim Zurückwischen noch da sein), dort
+  den Tacho eintragen und bestätigen. Zurückwischen: die beiden früheren Fahrten zeigen den Rückwärtsvorschlag mit
+  Datum/Zeit der letzten Fahrt; «OK» → km-Kette ohne Lücke bis zur letzten Fahrt (Liste/Monatsprüfung). Gegenprobe
+  Konflikt: einen deutlich zu hohen Stand (+50 km) eintragen → Hinweis «Lücke» statt Vorbelegung. Geteiltes
+  Fahrzeug: fremde Fahrten erscheinen nicht im Review und bleiben unverändert. VoiceOver: Positionsangabe mit
+  nach oben/unten wischen wechselt die Fahrt.
+
 ## Fahrzeug teilen (Servermodus, docs/FAHRZEUG-TEILEN.md)
 
 - **Teilen (Verwalter):** Fahrzeug › Menü (Teilen-Symbol) › «Teilen …»: Rolle («Bearbeiten»/«Nur lesen»),

@@ -859,6 +859,8 @@ struct TripFormView: View {
     @State private var prefilledKmEnd = ""
     @State private var initial = ""
     @State private var askDiscard = false
+    /// Vorschlag aus der Rückwärtskette (späterer abgelesener Stand, `KmChain`)
+    @State private var backward: KmChain.Proposal?
 
     /// Kategorie vorbelegen (z. B. nach Wischen „Geschäftlich“, wenn der Zweck fehlt)
     let presetCategory: TripCategory?
@@ -1023,6 +1025,9 @@ struct TripFormView: View {
                     UnitField("Kilometerstand Beginn", text: $kmStart, unit: "km", keyboard: .numberPad)
                     UnitField("Kilometerstand Ende", text: $kmEnd, unit: "km", keyboard: .numberPad)
                     LabeledContent("Distanz", value: distanceText)
+                    if let p = backward, editable {
+                        backwardRow(p)
+                    }
                     if kmEstimated && editable {
                         if stillEstimated {
                             Button {
@@ -1206,6 +1211,40 @@ struct TripFormView: View {
         }
     }
 
+    /// Vorschlag rückwärts aus einem späteren abgelesenen Stand (Herkunft, Konflikt, Übernehmen).
+    @ViewBuilder
+    private func backwardRow(_ p: KmChain.Proposal) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Rückwärts: \(KmChainText.range(p))", systemImage: "arrow.uturn.backward")
+                .font(.subheadline.weight(.semibold))
+            Text(KmChainText.source(p.anchor))
+                .font(.footnote)
+                .foregroundStyle(Color.neutralText)
+            if let conflict = KmChainText.conflict(p) {
+                Label(conflict, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warningText)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        if kmStartValue != p.kmStart || kmEndValue != p.kmEnd {
+            Button {
+                applyBackward(p)
+            } label: {
+                Label("Rückwärtskette übernehmen", systemImage: "arrow.uturn.backward.circle")
+            }
+        }
+    }
+
+    /// Werte der Rückwärtskette eintragen – weiterhin als Schätzung (bis «Tacho abgelesen» oder eigene Eingabe).
+    private func applyBackward(_ p: KmChain.Proposal) {
+        kmStart = String(p.kmStart)
+        kmEnd = String(p.kmEnd)
+        prefilledKmStart = kmStart
+        prefilledKmEnd = kmEnd
+        kmEstimated = true
+    }
+
     private func suggestionSection(_ t: Trip) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
@@ -1254,6 +1293,12 @@ struct TripFormView: View {
         kmEstimated = t.kmEstimated
         prefilledKmStart = kmStart
         prefilledKmEnd = kmEnd
+        // Rückwärtskette: ohne Konflikt vorbelegen (weiterhin geschätzt), mit Konflikt nur anzeigen
+        if t.kmEstimated, editable, let p = store.kmBackwardProposals(for: vehicle.id)[t.id],
+           p.differs(kmStart: t.kmStart, kmEnd: t.kmEnd) || p.hasConflict {
+            backward = p
+            if !p.hasConflict { applyBackward(p) }
+        }
         startPlaceId = t.startPlaceId
         startLabel = t.startLabel ?? ""
         endPlaceId = t.endPlaceId

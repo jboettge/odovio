@@ -370,6 +370,47 @@ final class TenantStore {
         return result
     }
 
+    /// Rückwärtskette (TestFlight 0.3.2, `KmChain`): Vorschläge für offene Fahrten mit geschätzten km aus einem
+    /// späteren abgelesenen Stand (Fahrt, km-Stand, Tankvorgang). Nur eigene, offene, geschätzte Fahrten in nicht
+    /// abgeschlossenen Monaten mit Schreibrecht erhalten Vorschläge; alle anderen bleiben unverändert (fremde
+    /// Fahrten eines geteilten Fahrzeugs dienen höchstens als Anker). Es wird nichts gespeichert.
+    /// - Parameter enteredEnd: in der Bestätigung eingegebener Stand Ende einer Fahrt (noch nicht gespeichert);
+    ///   gilt als abgelesen am Ende dieser Fahrt.
+    func kmBackwardProposals(for vehicleId: String,
+                             enteredEnd: (tripId: String, km: Int)? = nil) -> [String: KmChain.Proposal] {
+        let list = chain(for: vehicleId)
+        guard canWriteVehicle(vehicleId), list.contains(where: { $0.kmEstimated && $0.needsReview }) else {
+            return [:]
+        }
+        let calendar = Calendar.current
+        func dayReading(_ date: Date, _ km: Int, _ kind: KmChain.Reading.Kind) -> KmChain.Reading {
+            let day = calendar.startOfDay(for: date)
+            let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            return KmChain.Reading(from: day, to: next, km: km, kind: kind)
+        }
+        var readings: [KmChain.Reading] = odometer.values
+            .filter { $0.vehicleId == vehicleId && !$0.deleted }
+            .map { dayReading($0.date, $0.km, .odometer) }
+        readings += fuel.values
+            .filter { $0.vehicleId == vehicleId && !$0.deleted }
+            .map { dayReading($0.date, $0.km, .fuel) }
+        if let entered = enteredEnd, let t = trips[entered.tripId], let at = t.endDate ?? t.startDate {
+            readings.append(KmChain.Reading(from: at, to: at, km: entered.km, kind: .entered))
+        }
+        let legs: [KmChain.Leg] = list.compactMap { t -> KmChain.Leg? in
+            guard let start = t.startDate else { return nil }
+            // Reihenfolge: günstige Prüfungen zuerst (Monatsabschluss nur für offene, geschätzte Fahrten)
+            let editable = t.kmEstimated && t.needsReview && !t.isLocked && canEdit(t)
+                && !isMonthClosed(vehicleId: t.vehicleId, month: t.monthKey)
+            // Unter der Mindestdistanz (GPS lückenhaft, «km prüfen») gilt die Distanz als unbekannt
+            let measured = t.distanceRoute ?? t.distanceGps
+            let distance = measured.flatMap { $0 >= TripKeepRule.minDistanceKm ? $0 : nil }
+            return KmChain.Leg(id: t.id, start: start, end: t.endDate ?? start, kmStart: t.kmStart, kmEnd: t.kmEnd,
+                               estimated: t.kmEstimated, editable: editable, distanceKm: distance)
+        }
+        return KmChain.backward(legs: legs, readings: readings)
+    }
+
     /// Tachostand abfragen: die letzte Fahrt des Fahrzeugs hat nur geschätzte km (GPS) und seither
     /// gibt es keinen abgelesenen Stand (km-Stand/Tankung) – z. B. abends nach der letzten Fahrt des Tages.
     func odometerPromptNeeded(vehicleId: String) -> Bool {
