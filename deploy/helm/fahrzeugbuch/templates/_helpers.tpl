@@ -174,6 +174,9 @@ serverOk: {{ le $serverTotal (int .Values.database.maxConnections) }}
 {{/* ---------- Datenbank-/Redis-URLs (ohne Passwort; der Server setzt *_PASSWORD(_FILE) ein) ---------- */}}
 {{- define "fahrzeugbuch.db.query" -}}
 {{- $p := list (printf "sslmode=%s" .Values.database.sslmode) }}
+{{- with .Values.database.tls }}{{- if .caSecret }}
+{{- $p = append $p (printf "sslrootcert=%s" (urlquery (printf "%s/%s" (trimSuffix "/" .mountPath) .caKey))) }}
+{{- end }}{{- end }}
 {{- range $k, $v := .Values.database.extraParams }}{{ $p = append $p (printf "%s=%s" $k (urlquery (toString $v))) }}{{ end }}
 {{- join "&" $p }}
 {{- end }}
@@ -330,4 +333,25 @@ REDIS_PASSWORD) – der Server setzt sie in DATABASE_URL/MIGRATION_DATABASE_URL/
       port: {{ . }}
     {{- end }}
 {{- end }}
+{{- end }}
+
+{{/* ---------- DB-CA (database.tls) für API-Pods und Migrations-Job ---------- */}}
+{{- define "fahrzeugbuch.dbCaVolumeMount" -}}
+{{- with .Values.database.tls }}{{- if .caSecret }}
+- name: db-ca
+  mountPath: {{ .mountPath }}
+  readOnly: true
+{{- end }}{{- end }}
+{{- end }}
+
+{{- define "fahrzeugbuch.dbCaVolume" -}}
+{{- with .Values.database.tls }}{{- if .caSecret }}
+- name: db-ca
+  secret:
+    secretName: {{ .caSecret }}
+    defaultMode: 0444
+    items:
+      - key: {{ .caKey }}
+        path: {{ .caKey }}
+{{- end }}{{- end }}
 {{- end }}

@@ -47,6 +47,30 @@ Wichtig hinter Ingress/Gateway: `config.FORWARDED_ALLOW_IPS` = Pod-CIDR des Ingr
 `10.42.0.0/16`), sonst teilen sich alle Clients eine IP (Rate-Limits). `ALLOWED_HOSTS` wird aus den Ingress-Hosts
 gebildet. Body-Grösse 8 MiB für Belege: nginx-Annotation `proxy-body-size: 8m` bzw. `ingress.traefikMiddleware`.
 
+## Datenbank-TLS (verify-full)
+
+`database.sslmode: verify-full` (bzw. `verify-ca`) braucht die CA des PostgreSQL-Servers. Das Chart hängt sie aus
+`database.tls.caSecret` (Schlüssel `database.tls.caKey`, Standard `ca.crt`) in **API-Pods und Migrations-Job**
+unter `database.tls.mountPath` (Standard `/etc/fahrzeugbuch/db-ca`) ein und setzt `sslrootcert=…` in beiden URLs.
+`database.host` (bzw. `migrationHost`) muss zum Server-Zertifikat passen, bei CloudNativePG z. B.
+`pg-main-rw.postgres.svc`. Die CA liegt im Secret `<cluster>-ca` im Namespace der Datenbank – als Kopie im
+Release-Namespace anlegen (nur `ca.crt`, nicht `ca.key`):
+
+```bash
+kubectl -n postgres get secret pg-main-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
+kubectl -n fahrzeugbuch create secret generic pg-main-ca-copy --from-file=ca.crt=ca.crt
+```
+
+Ohne CA bricht `helm install/upgrade` bei `verify-*` mit Meldung ab. Weitere Volumes nur für den Migrations-Job:
+`migration.extraVolumes` / `migration.extraVolumeMounts` (für die API-Pods: `extraVolumes` / `extraVolumeMounts`).
+
+## Traefik
+
+`ingress.traefikMiddleware.enabled` legt eine Body-Limit-Middleware an und hängt sie vorne an
+`traefik.ingress.kubernetes.io/router.middlewares` an; eigene Middlewares in `ingress.annotations` bleiben erhalten
+(kommagetrennt). Endet TLS vor dem Cluster (z. B. an Caddy), den Entrypoint `web` verwenden und `router.tls` weglassen
+– das Beispiel `values-proxmox-k3s.yaml` zeigt TLS im Cluster (`websecure`).
+
 ## Migration
 
 `python -m app.migrate` läuft als Job-Hook (`pre-install,pre-upgrade`, vor allen anderen Ressourcen) mit der

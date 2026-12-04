@@ -89,6 +89,16 @@ grep -q 'checksum/config' "$OUT/pos.yaml" || fail "checksum-Annotation fehlt"
 grep -q 'kind: HorizontalPodAutoscaler' "$OUT/pos.yaml" || fail "HPA fehlt"
 grep -q 'kind: PodDisruptionBudget' "$OUT/pos.yaml" || fail "PDB fehlt bei HPA min 2"
 ok "HPA/PDB/Checksum vorhanden"
+expect_ok "DB-TLS verify-full mit CA (API + Migrations-Job)" --set database.sslmode=verify-full \
+  --set database.host=pg-main-rw.postgres.svc --set database.tls.caSecret=pg-main-ca-copy
+grep -q 'sslrootcert=%2Fetc%2Ffahrzeugbuch%2Fdb-ca%2Fca.crt' "$OUT/pos.yaml" || fail "sslrootcert fehlt in den DB-URLs"
+[ "$(grep -c 'secretName: pg-main-ca-copy' "$OUT/pos.yaml")" -ge 2 ] || fail "DB-CA nicht in Deployment UND Migrations-Job"
+ok "DB-CA in API und Migrations-Job, sslrootcert gesetzt"
+expect_ok "Traefik-Middleware + eigene Middleware" --set ingress.enabled=true --set ingress.traefikMiddleware.enabled=true \
+  --set-string 'ingress.annotations.traefik\.ingress\.kubernetes\.io/router\.middlewares=fzb-caddy-only@kubernetescrd'
+grep -q 'router.middlewares: "\?fahrzeugbuch-fzb-fahrzeugbuch-body@kubernetescrd,fzb-caddy-only@kubernetescrd\|router.middlewares: .*-body@kubernetescrd,fzb-caddy-only@kubernetescrd' "$OUT/pos.yaml" \
+  || { grep -n 'router.middlewares' "$OUT/pos.yaml"; fail "eigene Traefik-Middleware nicht erhalten"; }
+ok "Traefik: Body-Middleware + eigene Middleware kombiniert"
 
 echo "== Negativtests (müssen abbrechen) =="
 expect_fail() { # $1 = erwartetes Muster, Rest = helm-Argumente
@@ -124,6 +134,7 @@ expect_fail "verweigert die API den Start" --set stateBackend=redis --set valkey
   --set storage.s3.accessKeyId=a --set storage.s3.secretAccessKey=s --set hpa.enabled=true --set hpa.maxReplicas=20
 expect_fail "webConcurrency=auto erfordert resources.limits.cpu" --set resources.limits.cpu=null
 expect_fail "STRICT_CONFIG=1 ohne ANCHOR_SIGNING_KEY" --set secrets.values.ANCHOR_SIGNING_KEY=
+expect_fail "braucht eine CA" --set database.sslmode=verify-full
 expect_fail "networkPolicy.egress.database setzen" --set networkPolicy.egress.database.cidrs=null
 expect_fail "networkPolicy.egress.oidc setzen" --set networkPolicy.egress.oidc.cidrs=null
 expect_fail "config.OIDC_ISSUER fehlt" --set config.OIDC_ISSUER=

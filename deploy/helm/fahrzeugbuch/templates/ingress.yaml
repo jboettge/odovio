@@ -9,13 +9,15 @@ metadata:
     {{- include "fahrzeugbuch.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
   {{- if or $ing.annotations $ing.traefikMiddleware.enabled }}
+  {{- $ann := deepCopy (default (dict) $ing.annotations) }}
+  {{- if $ing.traefikMiddleware.enabled }}
+  {{- $key := "traefik.ingress.kubernetes.io/router.middlewares" }}
+  {{- $body := printf "%s-%s-body@kubernetescrd" .Release.Namespace $full }}
+  {{- $own := toString (get $ann $key) }}
+  {{- $_ := set $ann $key (ternary $body (printf "%s,%s" $body $own) (empty $own)) }}
+  {{- end }}
   annotations:
-    {{- with $ing.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-    {{- if $ing.traefikMiddleware.enabled }}
-    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-body@kubernetescrd" .Release.Namespace $full | quote }}
-    {{- end }}
+    {{- toYaml $ann | nindent 4 }}
   {{- end }}
 spec:
   {{- with $ing.className }}
