@@ -33,21 +33,38 @@ export function isAdmin(role: Role | null | undefined): boolean {
   return hasRole(role, 'admin')
 }
 
+/**
+ * Welche Rechte gehen bei einem Rollenwechsel verloren? `null` = keine (gleich oder höher).
+ * Text für Bestätigungen («Du verlierst damit … sofort»).
+ */
+export function lostRights(from: Role | null | undefined, to: Role | null): string | null {
+  if (!from || !isRole(from)) return null
+  if (to === null) return 'den Zugriff auf das Fahrzeugbuch'
+  const lost: string[] = []
+  if (hasRole(from, 'admin') && !hasRole(to, 'admin')) lost.push('die Mitgliederverwaltung')
+  if (hasRole(from, 'write') && !hasRole(to, 'write')) lost.push('das Erfassen von Einträgen')
+  return lost.length ? lost.join(' und ') : null
+}
+
 export interface GateMeta {
   /** Seite ohne Anmeldung erreichbar (Start, Callback). */
   public?: boolean
   /** Mindestrolle im aktuellen Fahrzeugbuch; fehlt = keine Fahrzeugbuch-Rolle nötig (z. B. Konto). */
   minRole?: Role
+  /** Auch im Fahrzeug-Scope (nur geteilte Fahrzeuge) erreichbar: Fahrzeugseiten, Übersicht. */
+  scope?: boolean
 }
 
 export type GateResult = 'ok' | 'login' | 'choose-tenant' | 'forbidden'
 
 /** Entscheidung des Router-Guards (rein, testbar). */
-export function gate(meta: GateMeta, ctx: { authenticated: boolean; role: Role | null; tenant: string | null }): GateResult {
+export function gate(meta: GateMeta, ctx: { authenticated: boolean; role: Role | null; tenant: string | null; scoped?: boolean }): GateResult {
   if (meta.public) return 'ok'
   if (!ctx.authenticated) return 'login'
   if (!meta.minRole) return 'ok'
   if (!ctx.tenant) return 'choose-tenant'
+  // Fahrzeug-Scope: Mandantenbereiche (Stammdaten, Aktivität, Integrität, Mitglieder, Monatsabschluss) gesperrt
+  if (ctx.scoped && !meta.scope) return 'forbidden'
   return hasRole(ctx.role, meta.minRole) ? 'ok' : 'forbidden'
 }
 

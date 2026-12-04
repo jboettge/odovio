@@ -40,65 +40,120 @@ struct FahrzeugbuchApp: App {
                     Text(settings.modeNotice ?? "")
                 }
                 // Einrichtungslink fahrzeugbuch://setup?server=https://… (Schema in project.yml registrieren)
+                // Ein Link wechselt den Server nie ohne Rückfrage (I1) – Host im Titel deutlich sichtbar
                 .onOpenURL { url in handleOpenURL(url) }
-                .alert("Server übernehmen?", isPresented: Binding(
+                .alert(serverAlertTitle, isPresented: Binding(
                     get: { pendingServer != nil },
                     set: { if !$0 { pendingServer = nil } }), presenting: pendingServer) { server in
                     Button("Abbrechen", role: .cancel) {}
-                    Button("Wechseln", role: .destructive) {
-                        Task { await settings.changeServer(to: server) }
+                    Button(acceptTitle, role: .destructive) {
+                        Task { await acceptServer(server) }
                     }
                 } message: { server in
                     Text(serverChangeText(server))
                 }
+                // Einladung zu einem geteilten Fahrzeug (fahrzeugbuch://einladung/<token>), sobald angemeldet
+                .sheet(isPresented: Binding(
+                    get: { settings.pendingInvite != nil && !settings.isLocal && settings.auth.isLoggedIn },
+                    set: { if !$0 { settings.pendingInvite = nil } })) {
+                    InviteFlowView(token: settings.pendingInvite)
+                        .environment(settings)
+                }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await settings.store?.sync() } }
+            if phase == .active {
+                settings.finishFirstUnlock()   // falls die Mitteilung zur Entsperrung verpasst wurde (Q6)
+                Task {
+                    await settings.store?.sync()
+                    await settings.refreshTenantsIfStale()   // neue bzw. entzogene Fahrzeugfreigaben
+                }
+            }
         }
     }
 }
 
 extension FahrzeugbuchApp {
+    private var acceptTitle: String {
+        settings.serverURL.trimmed.isEmpty ? "Server übernehmen" : "Wechseln"
+    }
+
+    private var serverAlertTitle: String {
+        guard let server = pendingServer else { return "Server übernehmen?" }
+        return "Server «\(ServerLink.host(server))» übernehmen?"
+    }
+
     private func serverChangeText(_ server: String) -> String {
-        let target = ServerLink.host(server)
-        let n = TenantStore.pendingCountOnDisk()
-        var text = "Neuer Server: \(target). Du wirst abgemeldet und die lokalen Daten werden vom Gerät entfernt."
-        if n > 0 { text += " Achtung: \(n) Änderung(en) sind noch nicht synchronisiert und gehen verloren." }
+        var text = "Adresse: \(server)\n\n"
+        let current = settings.serverURL.trimmed
+        if current.isEmpty {
+            text += "Die App verbindet sich mit diesem Server; die Anmeldung erfolgt dort. Nur bestätigen, wenn du "
+                + "den Link vom Betreiber deines Fahrzeugbuchs erhalten hast."
+        } else {
+            text += "Bisher: \(ServerLink.host(current)). Du wirst abgemeldet und die lokalen Daten des bisherigen "
+                + "Servers werden vom Gerät entfernt."
+            let n = TenantStore.pendingCountOnDisk()
+            if n > 0 { text += " Achtung: \(n) Änderung(en) sind noch nicht synchronisiert und gehen verloren." }
+        }
         return text
     }
 
+    /// Bestätigter Einrichtungslink: abmelden, Daten des bisherigen Servers entfernen, neuen Server setzen
+    /// und (falls noch nicht gewählt) die Betriebsart «Mit Server» wählen.
+    private func acceptServer(_ server: String) async {
+        await settings.changeServer(to: server)
+        if settings.mode != .server { settings.chooseServer() }
+    }
+
     private func handleOpenURL(_ url: URL) {
+        // Einladung zu einem geteilten Fahrzeug: fahrzeugbuch://einladung/<token> (vor dem Einrichtungslink prüfen)
+        if InviteLink.isAppInviteLink(url) {
+            handleInvite(url)
+            return
+        }
         guard ServerLink.isSetupLink(url) else { return }
-        guard let server = ServerLink.serverURL(from: url.absoluteString) else {
+        switch ServerLink.setupDecision(link: url, mode: settings.mode, currentServer: settings.serverURL) {
+        case .invalid:
             settings.loginNotice = "Der Einrichtungslink enthält keine gültige HTTPS-Serveradresse."
-            return
-        }
-        if settings.mode == nil {
-            // Noch keine Betriebsart gewählt: Link bedeutet „Mit Server“
-            settings.chooseServer()
-            settings.serverURL = server
-            return
-        }
-        if settings.isLocal {
+        case .suggestForTransfer(let server):
             // Lokalmodus: nichts umstellen, Server im Übertragungs-Assistenten vorbelegen
             ModeUIState.shared.suggestedServer = server
             settings.loginNotice = "Die App läuft «Nur auf diesem iPhone». Um deine Daten auf \(ServerLink.host(server)) "
                 + "zu übertragen: Einstellungen › Betriebsart › Auf Server übertragen …"
+        case .alreadyConfigured:
+            if settings.mode == nil {
+                settings.chooseServer()   // bekannter Server: nur Betriebsart wieder wählen
+            } else {
+                settings.loginNotice = "Dieser Server ist bereits eingerichtet."
+            }
+        case .confirm(let server, _, _):
+            pendingServer = server
+        }
+    }
+
+    /// Einladungslink: Vorschau/Annehmen, sobald angemeldet (bis dahin gemerkt). Lokalmodus: nur Hinweis.
+    private func handleInvite(_ url: URL) {
+        guard let token = InviteLink.token(fromURL: url) else {
+            settings.loginNotice = "Der Einladungslink ist unvollständig."
             return
         }
-        if !settings.isConfigured || settings.serverURL.isEmpty {
-            settings.serverURL = server
-        } else if server != settings.serverURL {
-            pendingServer = server
-        } else {
-            settings.loginNotice = "Dieser Server ist bereits eingerichtet."
+        if settings.isLocal {
+            settings.loginNotice = ShareText.localOnly + " Die App läuft «Nur auf diesem iPhone» – die Einladung "
+                + "lässt sich hier nicht annehmen."
+            return
         }
+        if settings.mode == nil || !settings.isConfigured {
+            settings.loginNotice = "Richte zuerst den Server ein und melde dich an – danach wird die Einladung "
+                + "angezeigt."
+        }
+        settings.pendingInvite = token
     }
 }
 
 struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @State private var ui = ModeUIState.shared
+    /// «Kein Fahrzeugbuch»: Einladung zu einem geteilten Fahrzeug annehmen
+    @State private var showInvite = false
 
     var body: some View {
         Group {
@@ -121,7 +176,11 @@ struct RootView: View {
     /// Betriebsart: nicht gewählt → Auswahl; lokal → direkt die Fahrzeugliste; Server → Einrichtung/Anmeldung.
     @ViewBuilder
     private var content: some View {
-        if settings.mode == nil {
+        if settings.awaitingFirstUnlock {
+            // Start vor der ersten Entsperrung (Q6): Einstellungen noch nicht gelesen – keine Betriebsart-Auswahl
+            ProgressView("Lade Einstellungen …")
+                .task { settings.finishFirstUnlock() }
+        } else if settings.mode == nil {
             ModeChoiceView()
         } else if settings.isLocal {
             localContent
@@ -158,10 +217,14 @@ struct RootView: View {
                     Label("Kein Fahrzeugbuch", systemImage: "person.2.slash")
                 } description: {
                     Text(settings.tenantError ?? "Dein Konto hat noch keinen Zugriff auf ein Fahrzeugbuch. "
-                         + "Bitte den Betreiber um Freigabe bitten (technisch: Gruppe /fahrzeugbuch/<name>).")
+                         + "Bitte den Betreiber um Freigabe bitten (technisch: Gruppe /fahrzeugbuch/<name>) – "
+                         + "oder eine Einladung zu einem geteilten Fahrzeug scannen.")
                 } actions: {
+                    Button("Einladung scannen") { showInvite = true }
+                        .buttonStyle(.borderedProminent)
                     Button("Erneut versuchen") { Task { await settings.loadTenants() } }
                 }
+                .sheet(isPresented: $showInvite) { InviteFlowView(token: nil) }
                 .toolbar {
                     NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Einstellungen")

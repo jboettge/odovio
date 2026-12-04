@@ -17,7 +17,8 @@ import { byId, tick } from '../../store/data'
 import type { Trip, TripCategory } from '../../api/types'
 import { km, month as monthLabel, num, time, weekdayDate } from '../../lib/format'
 import { CATEGORIES, CATEGORY_LABELS, SOURCE_LABELS, STATUS_LABELS, STATUSES } from '../../lib/labels'
-import { isMaskedTrip, purposeText, routeText } from '../../lib/privacy'
+import { foreignTripLabel, isForeignTrip, isMaskedTrip, purposeText, routeText } from '../../lib/privacy'
+import { session } from '../../store/session'
 import { tripKm } from '../../lib/trips'
 import { analytics } from '../../lib/analyticsClient'
 import type { TripQueryResult } from '../../lib/slim'
@@ -26,7 +27,7 @@ import { useDebounced } from '../../use/debounced'
 import { useVirtualRows } from '../../use/virtualRows'
 
 const route = useRoute()
-const { vid, tenant, writable } = useVehicle()
+const { vid, tenant, writable, scoped } = useVehicle()
 const history = useHistory()
 const storno = useStorno()
 
@@ -73,7 +74,11 @@ function recordedBy(t: Trip): string {
 const { el: tableEl, items: visible, start: vStart, padTop, padBottom } = useVirtualRows(rows)
 const lookupTick = computed(() => tick('place', 'customer'))
 const visibleRows = computed(() =>
-  visible.value.map((t) => ({ t, route: routeText(t, lookup), customer: customerText(t), masked: isMaskedTrip(t), km: tripKm(t), by: recordedBy(t) })),
+  visible.value.map((t) => {
+    // geteiltes Fahrzeug: fremde Fahrten nur mit Fahrer, Zeit und km (Server maskiert), nicht stornierbar
+    const foreign = isForeignTrip(t, session.me?.sub, scoped.value)
+    return { t, foreign, route: routeText(t, lookup), customer: foreign ? null : customerText(t), masked: isMaskedTrip(t), km: tripKm(t), by: recordedBy(t) }
+  }),
 )
 
 function stornoTrip(t: Trip) {
@@ -138,7 +143,7 @@ function stornoTrip(t: Trip) {
           <tr
             v-for="(r, i) in visibleRows"
             :key="r.t.id"
-            v-memo="[r.t, writable, vStart + i, lookupTick]"
+            v-memo="[r.t, writable, r.foreign, vStart + i, lookupTick]"
             :aria-rowindex="vStart + i + 2"
             :class="{ 'is-deleted': r.t.deleted }"
           >
@@ -147,14 +152,16 @@ function stornoTrip(t: Trip) {
               <span class="cell-sub">{{ time(r.t.start_at) }}–{{ r.t.end_at ? time(r.t.end_at) : '?' }}</span>
             </td>
             <td class="strike-cell">
-              <span v-if="r.route.masked" class="row"><Icon name="eyeOff" size="sm" />Privatfahrt</span>
+              <span v-if="r.foreign" class="row"><Icon name="user" size="sm" />{{ foreignTripLabel(r.t) }}</span>
+              <span v-else-if="r.route.masked" class="row"><Icon name="eyeOff" size="sm" />Privatfahrt</span>
               <span v-else>{{ r.route.text }}</span>
               <span v-if="r.t.private_mode" class="cell-sub">Privatmodus</span>
               <span v-else-if="r.t.source !== 'manual'" class="cell-sub">{{ SOURCE_LABELS[r.t.source] }}</span>
             </td>
             <td><CategoryBadge :category="r.t.category" /></td>
             <td>
-              <span v-if="r.masked" class="muted">Privatfahrt</span>
+              <span v-if="r.foreign" class="muted">–</span>
+              <span v-else-if="r.masked" class="muted">Privatfahrt</span>
               <template v-else>
                 {{ purposeText(r.t) }}
                 <span v-if="r.customer" class="cell-sub">{{ r.customer }}</span>
@@ -171,8 +178,8 @@ function stornoTrip(t: Trip) {
             </td>
             <td>{{ r.by }}</td>
             <td class="actions">
-              <button type="button" class="btn btn-ghost btn-icon btn-sm" :aria-label="`Verlauf der Fahrt vom ${weekdayDate(r.t.start_at)}`" @click="history.show('trip', r.t.id, 'Verlauf der Fahrt')"><Icon name="history" size="sm" /></button>
-              <button v-if="writable && !r.t.deleted" type="button" class="btn btn-ghost btn-icon btn-sm" :aria-label="`Fahrt vom ${weekdayDate(r.t.start_at)} stornieren`" @click="stornoTrip(r.t)"><Icon name="ban" size="sm" /></button>
+              <button type="button" class="btn btn-ghost btn-icon btn-sm" :aria-label="`Verlauf der Fahrt vom ${weekdayDate(r.t.start_at)}, ${time(r.t.start_at)} Uhr`" @click="history.show('trip', r.t.id, 'Verlauf der Fahrt')"><Icon name="history" size="sm" /></button>
+              <button v-if="writable && !r.foreign && !r.t.deleted" type="button" class="btn btn-ghost btn-icon btn-sm" :aria-label="`Fahrt vom ${weekdayDate(r.t.start_at)}, ${time(r.t.start_at)} Uhr stornieren`" @click="stornoTrip(r.t)"><Icon name="ban" size="sm" /></button>
             </td>
           </tr>
           <VPad :height="padBottom" :cols="9" />
@@ -180,7 +187,7 @@ function stornoTrip(t: Trip) {
       </table>
     </div>
   </section>
-  <p class="muted small mt-1">Fahrten werden in der App erfasst und bestätigt. Im Web: ansehen, Verlauf prüfen und stornieren. <span class="badge badge-warn">ca.</span> = geschätzter Kilometerstand.</p>
+  <p class="muted small mt-1">Fahrten werden in der App erfasst und bestätigt. Im Web: ansehen, Verlauf prüfen und stornieren. Tanken, Wartungen und Kilometerstände lassen sich auch im Web erfassen. <span class="badge badge-warn">ca.</span> = geschätzter Kilometerstand.<template v-if="scoped"> Geteiltes Fahrzeug: Fahrten anderer Personen zeigen nur Fahrer, Zeit und Kilometer.</template></p>
 
   <HistoryPanel :tenant="tenant" :entity="history.sel.value?.entity ?? null" :id="history.sel.value?.id ?? null" :title="history.sel.value?.title" @close="history.close" />
   <ConfirmDialog

@@ -9,20 +9,29 @@ import UserNotifications
 @MainActor
 @Observable
 final class AppSettings {
+    /// Jede Änderung der Server-URL meldet vollständig ab (Tokens, Sitzung, Issuer-Pin; I1) – Tokens sind
+    /// zusätzlich an den Server gebunden (`TokenBinding`). Lokale Daten entfernt `changeServer(to:)`.
     var serverURL: String {
-        didSet { UserDefaults.standard.set(serverURL, forKey: "serverURL") }
+        didSet {
+            guard persists else { return }   // Nachladen nach der ersten Entsperrung (Q6)
+            UserDefaults.standard.set(serverURL, forKey: "serverURL")
+            if TokenBinding.normalize(oldValue) != TokenBinding.normalize(serverURL) {
+                auth.clearSession()
+                auth.resetIssuerPin()
+            }
+        }
     }
     let auth = AuthManager()
 
     /// Betriebsart; `nil` = noch nicht gewählt (UI zeigt die Auswahl). Bestehende Installationen mit
     /// Server-URL gelten als `.server`.
     var mode: AppMode? {
-        didSet { UserDefaults.standard.set(mode?.rawValue, forKey: Keys.mode) }
+        didSet { if persists { UserDefaults.standard.set(mode?.rawValue, forKey: Keys.mode) } }
     }
 
     /// Lokalmodus: Start/Ziel per Apple-Geocoding (nur Gemeinde/Strasse; Default aus)
     var useAppleGeocoding: Bool {
-        didSet { UserDefaults.standard.set(useAppleGeocoding, forKey: Keys.appleGeocoding) }
+        didSet { if persists { UserDefaults.standard.set(useAppleGeocoding, forKey: Keys.appleGeocoding) } }
     }
 
     /// Hinweis nach einem Moduswechsel (z. B. verworfene ausstehende Änderungen)
@@ -31,19 +40,44 @@ final class AppSettings {
     /// Anzeigename des angemeldeten Benutzers (aus /api/me, neuere Server)
     private(set) var displayName: String?
 
+    /// Start vor der ersten Entsperrung nach einem Neustart (Q6): Einstellungen und Anmeldung sind noch nicht
+    /// lesbar. Die UI wartet (keine Betriebsart-Auswahl), nichts wird gespeichert; `finishFirstUnlock()` lädt nach.
+    private(set) var awaitingFirstUnlock = false
+    /// Werte werden gerade aus den UserDefaults übernommen (didSet schreibt nicht zurück)
+    @ObservationIgnored private var restoring = false
+    @ObservationIgnored private var unlockObserver: NSObjectProtocol?
+
+    /// Änderungen speichern? Nicht während des Wartens auf die erste Entsperrung bzw. beim Nachladen.
+    private var persists: Bool { !restoring && !awaitingFirstUnlock }
+
     private enum Keys {
         static let mode = "appMode"
         static let appleGeocoding = "useAppleGeocoding"
         static let displayName = "displayName"
+        /// Geteilte Fahrzeuge aus /api/me (Cache, auch für die Automatik bei gesperrtem iPhone)
+        static let sharedVehicles = "sharedVehicles"
+        /// Fahrzeug-Scope, mit dem eine Mandantendatei zuletzt abgeglichen wurde (Präfix + Slug)
+        static let scopePrefix = "sharedScope-"
     }
 
     var isLocal: Bool { mode == .local }
 
-    /// Verfügbare Funktionen der aktuellen Betriebsart
-    var capabilities: ModeCapabilities { .of(mode) }
+    /// Verfügbare Funktionen der aktuellen Betriebsart (geteiltes Fahrzeug: ohne Mitglieder, Aktivität, Integrität)
+    var capabilities: ModeCapabilities {
+        let base = ModeCapabilities.of(mode)
+        return store?.isVehicleScoped == true ? base.vehicleScoped : base
+    }
 
     /// Mandanten des Benutzers (aus /api/me, offline aus Cache)
     private(set) var tenants: [TenantInfo] = []
+    /// Einzeln geteilte Fahrzeuge fremder Fahrzeugbücher (aus /api/me, offline aus Cache)
+    private(set) var sharedVehicles: [SharedVehicle] = []
+    /// Einladung aus einem Link (`fahrzeugbuch://einladung/<token>`), angezeigt sobald angemeldet
+    var pendingInvite: String?
+    /// Weitere geöffnete Mandanten (Automatik: Fahrt eines geteilten Fahrzeugs im Fahrzeugbuch des Eigentümers;
+    /// zuvor geöffnete Mandanten) – höchstens eine Instanz je Slug
+    @ObservationIgnored private var backgroundStores: [String: TenantStore] = [:]
+    @ObservationIgnored private var lastTenantRefresh = Date.distantPast
     private(set) var tenantsLoaded = false
     private(set) var tenantError: String?
     private(set) var store: TenantStore?
@@ -51,19 +85,23 @@ final class AppSettings {
     @ObservationIgnored private let monitor = NWPathMonitor()
 
     init() {
+        // Vor der ersten Entsperrung (Q6) liefern die UserDefaults nur Standardwerte → nichts ableiten/speichern
+        let locked = FirstUnlock.isActive
         let defaults = UserDefaults.standard
         let storedURL = defaults.string(forKey: "serverURL") ?? ""
         serverURL = storedURL
         let storedMode = defaults.string(forKey: Keys.mode).flatMap(AppMode.init(rawValue:))
         let initialMode: AppMode? = storedMode ?? (storedURL.isEmpty ? nil : .server)   // bestehende Installation → Server
         mode = initialMode
-        if storedMode == nil, let initialMode { defaults.set(initialMode.rawValue, forKey: Keys.mode) }
+        awaitingFirstUnlock = locked
+        if !locked, storedMode == nil, let initialMode { defaults.set(initialMode.rawValue, forKey: Keys.mode) }
         useAppleGeocoding = defaults.bool(forKey: Keys.appleGeocoding)
         displayName = defaults.string(forKey: Keys.displayName)
         if let data = UserDefaults.standard.data(forKey: "tenants"),
            let cached = try? JSONDecoder().decode([TenantInfo].self, from: data) {
             tenants = cached
         }
+        sharedVehicles = Self.cachedSharedVehicles()
         // Verbindung wieder da → ausstehende Änderungen übertragen
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -77,7 +115,48 @@ final class AppSettings {
             return
         }
         #endif
+        if locked {
+            observeFirstUnlock()
+            return
+        }
         if initialMode == .local { openLocalStore() }
+    }
+
+    // MARK: Erste Entsperrung (Q6)
+
+    private func observeFirstUnlock() {
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finishFirstUnlock() }
+        }
+    }
+
+    /// Nach der ersten Entsperrung: Einstellungen, Mandanten-Cache und Anmeldung laden, danach Lokalmodus bzw.
+    /// Fahrtenbuch (Automatik) neu einrichten. Ohne Wirkung, solange die Daten noch gesperrt sind.
+    func finishFirstUnlock() {
+        guard awaitingFirstUnlock, UIApplication.shared.isProtectedDataAvailable else { return }
+        if let unlockObserver { NotificationCenter.default.removeObserver(unlockObserver) }
+        unlockObserver = nil
+        let defaults = UserDefaults.standard
+        let storedURL = defaults.string(forKey: "serverURL") ?? ""
+        let storedMode = defaults.string(forKey: Keys.mode).flatMap(AppMode.init(rawValue:))
+        let initialMode: AppMode? = storedMode ?? (storedURL.isEmpty ? nil : .server)
+        restoring = true
+        serverURL = storedURL   // ohne Abmelden (didSet): gespeicherter Stand, keine Änderung
+        mode = initialMode
+        useAppleGeocoding = defaults.bool(forKey: Keys.appleGeocoding)
+        restoring = false
+        if storedMode == nil, let initialMode { defaults.set(initialMode.rawValue, forKey: Keys.mode) }
+        displayName = defaults.string(forKey: Keys.displayName)
+        if let data = defaults.data(forKey: "tenants"),
+           let cached = try? JSONDecoder().decode([TenantInfo].self, from: data) {
+            tenants = cached
+        }
+        sharedVehicles = Self.cachedSharedVehicles()
+        auth.reloadAfterFirstUnlock()
+        awaitingFirstUnlock = false
+        if initialMode == .local { openLocalStore() }
+        TripCoordinator.shared.reloadAfterFirstUnlock(settings: self)
     }
 
     #if DEBUG
@@ -140,33 +219,151 @@ final class AppSettings {
             openLocalStore()
             return
         }
+        let previousShared = Set(sharedTenants.map(\.slug))
         do {
             let me: MeResponse = try await api.get("api/me")
+            lastTenantRefresh = Date()
             tenants = me.tenants
+            sharedVehicles = me.sharedVehicles ?? []
             tenantError = nil
             displayName = me.displayName?.nilIfEmpty ?? me.name?.nilIfEmpty
             UserDefaults.standard.set(displayName, forKey: Keys.displayName)
             UserDefaults.standard.set(try? JSONEncoder().encode(me.tenants), forKey: "tenants")
+            UserDefaults.standard.set(try? JSONEncoder().encode(sharedVehicles), forKey: Keys.sharedVehicles)
         } catch {
-            if tenants.isEmpty { tenantError = error.userMessage }
+            if allTenants.isEmpty { tenantError = error.userMessage }
         }
         tenantsLoaded = true
-        let chosen = currentTenantSlug.flatMap { s in tenants.first { $0.slug == s } } ?? tenants.first
+        let all = allTenants
+        // Bisheriger Mandant (mit aktueller Rolle bzw. aktuellem Fahrzeug-Scope), sonst der erste
+        let chosen = currentTenantSlug.flatMap { s in all.first { $0.slug == s } } ?? tenants.first ?? all.first
         if let chosen { selectTenant(chosen) } else { store = nil }
+        removeRevokedShares(previous: previousShared)
+    }
+
+    /// Fahrzeugbücher mit geteilten Fahrzeugen (Fahrzeug-Scope), ohne solche mit Mitgliedschaft.
+    var sharedTenants: [TenantInfo] {
+        VehicleScope.tenants(sharedVehicles, memberSlugs: Set(tenants.map(\.slug)))
+    }
+
+    /// Mitgliedschaften und geteilte Fahrzeuge (Fahrzeugbuch-Wechsel).
+    var allTenants: [TenantInfo] { tenants + sharedTenants }
+
+    /// Bezeichnung im Fahrzeugbuch-Wechsel: Slug bzw. «Geteilt: <Fahrzeug> (<Fahrzeugbuch>)».
+    func tenantLabel(_ t: TenantInfo) -> String {
+        guard t.isVehicleScoped else { return t.slug }
+        let names = sharedVehicles.filter { $0.tenant == t.slug }.map(\.displayVehicle)
+        return VehicleScope.switcherLabel(vehicleNames: names, tenantName: t.title)
+    }
+
+    /// Mandanten neu laden, falls länger nicht geschehen (neue bzw. entzogene Freigaben beim Aktivieren der App).
+    func refreshTenantsIfStale(maxAge: TimeInterval = 600) async {
+        guard !isLocal, isConfigured, auth.isLoggedIn, tenantsLoaded, !awaitingFirstUnlock,
+              Date().timeIntervalSince(lastTenantRefresh) > maxAge else { return }
+        #if DEBUG
+        if Demo.isActive { return }
+        #endif
+        await loadTenants()
     }
 
     func selectTenant(_ t: TenantInfo) {
         if isLocal { return }   // Lokalmodus: nur das lokale Fahrzeugbuch
         if store?.tenant == t && store?.isLocal == false { return }
+        if let old = store, !old.isLocal {
+            old.flush()   // Mandantenwechsel: ausstehende Änderungen des bisherigen Mandanten sofort sichern (Q14)
+            // Instanz behalten (eine je Mandant): die Automatik kann dort noch eine Fahrt ablegen
+            if old.tenant.slug != t.slug { backgroundStores[old.tenant.slug] = old }
+        }
         currentTenantSlug = t.slug
+        let next: TenantStore
+        if let kept = backgroundStores.removeValue(forKey: t.slug), kept.tenant == t {
+            next = kept
+        } else {
+            next = makeStore(t)
+        }
+        prepareScope(next)
+        store = next
+        #if DEBUG
+        if Demo.isActive { Demo.seed(next); return }
+        #endif
+        Task { await next.sync() }
+    }
+
+    private func makeStore(_ t: TenantInfo) -> TenantStore {
         let provider: @MainActor () -> APIClient = { [weak self] in
             self?.api ?? APIClient(baseURL: URL(string: "http://localhost")!) { _ in throw AuthError.notLoggedIn }
         }
-        store = TenantStore(tenant: t, api: provider)
-        #if DEBUG
-        if Demo.isActive { Demo.seed(store!); return }
-        #endif
-        Task { await store?.sync() }
+        return TenantStore(tenant: t, api: provider)
+    }
+
+    /// Geänderter Fahrzeug-Scope (weiteres Fahrzeug geteilt, Mitglied geworden …): vollständig neu abgleichen,
+    /// sonst fehlen ältere Einträge eines neu freigegebenen Fahrzeugs bzw. bleiben Stammdaten liegen.
+    private func prepareScope(_ s: TenantStore) {
+        let key = Keys.scopePrefix + s.tenant.slug
+        let defaults = UserDefaults.standard
+        let signature = VehicleScope.signature(s.tenant)
+        guard signature != defaults.string(forKey: key) else { return }
+        s.requestFullPull()
+        if let signature {
+            defaults.set(signature, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Mandant für eine Fahrt im Hintergrund (Automatik/CarPlay mit einem Fahrzeug eines anderen Fahrzeugbuchs,
+    /// z. B. einem geteilten Fahrzeug). Öffnet ihn bei Bedarf, ohne die Anzeige zu wechseln.
+    func backgroundStore(for slug: String) -> TenantStore? {
+        guard !isLocal, isConfigured, auth.isLoggedIn else { return nil }
+        if let s = store, s.tenant.slug == slug { return s }
+        guard let info = allTenants.first(where: { $0.slug == slug }) else { return nil }
+        if let kept = backgroundStores[slug] {
+            if kept.tenant == info { return kept }
+            kept.flush()
+            backgroundStores[slug] = nil
+        }
+        let s = makeStore(info)
+        prepareScope(s)
+        backgroundStores[slug] = s
+        Task { await s.sync() }
+        return s
+    }
+
+    /// Geteiltes Fahrzeug aus dem Cache (Name für die Automatik bei gesperrtem Fahrzeugbuch).
+    func sharedVehicle(tenant: String, vehicleId: String) -> SharedVehicle? {
+        guard sharedTenants.contains(where: { $0.slug == tenant }) else { return nil }
+        return sharedVehicles.first { $0.tenant == tenant && $0.vehicleId == vehicleId }
+    }
+
+    /// Fahrzeuge für die Zuordnung der Auto-Erkennung (Gerät, CarPlay, Kurzbefehl): die Fahrzeuge des geöffneten
+    /// Fahrzeugbuchs (ID wie bisher) und alle geteilten Fahrzeuge mit Schreibrecht (Referenz mit Mandant).
+    func automationVehicleChoices() -> [AutomationVehicleCache.Entry] {
+        var list: [AutomationVehicleCache.Entry] = []
+        if let s = store, !s.isVehicleScoped {
+            list += s.vehicleList.map { AutomationVehicleCache.Entry(id: $0.id, name: $0.name) }
+        }
+        let shared = Set(sharedTenants.map(\.slug))
+        for sv in sharedVehicles where sv.canWrite && shared.contains(sv.tenant) {
+            list.append(AutomationVehicleCache.Entry(id: sv.ref,
+                                                     name: "\(sv.displayVehicle) (geteilt, \(sv.displayTenant))"))
+        }
+        return list
+    }
+
+    /// Entzogene bzw. aufgegebene Freigaben: zwischengespeicherte Daten dieses Fahrzeugbuchs entfernen.
+    private func removeRevokedShares(previous: Set<String>) {
+        let known = Set(allTenants.map(\.slug))
+        for slug in previous where !known.contains(slug) && store?.tenant.slug != slug {
+            backgroundStores[slug] = nil
+            UserDefaults.standard.removeObject(forKey: Keys.scopePrefix + slug)
+            UserDefaults.standard.removeObject(forKey: "defaultVehicle-\(slug)")
+            StoreFiles.removeTenantFile(slug: slug)
+        }
+    }
+
+    private static func cachedSharedVehicles() -> [SharedVehicle] {
+        UserDefaults.standard.data(forKey: Keys.sharedVehicles)
+            .flatMap { try? JSONDecoder().decode([SharedVehicle].self, from: $0) } ?? []
     }
 
     /// Abmelden: Tokens widerrufen und lokale Daten entfernen.
@@ -193,16 +390,20 @@ final class AppSettings {
     /// geplante/zugestellte Mitteilungen, URL-Cache und Cookies.
     func resetLocalData() {
         TripCoordinator.shared.resetLocalData()   // laufende Aufzeichnung verwerfen, Tracks löschen
+        CrashReporter.deleteAll()   // Absturzberichte gehören zum Gerätezustand des bisherigen Benutzers (I5)
         store = nil
+        backgroundStores = [:]
+        sharedVehicles = []
+        pendingInvite = nil
         tenants = []
         tenantsLoaded = false
-        for key in ["tenants", "tenant", "dataOwnerSub", "checklistTemplates", Keys.displayName] {
+        for key in ["tenants", "tenant", "dataOwnerSub", "checklistTemplates", Keys.displayName, Keys.sharedVehicles] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         displayName = nil
         let localKey = "defaultVehicle-\(LocalIdentity.slug)"   // lokales Fahrzeugbuch bleibt unberührt
         for key in UserDefaults.standard.dictionaryRepresentation().keys
-        where key.hasPrefix("defaultVehicle-") && key != localKey {
+        where (key.hasPrefix("defaultVehicle-") && key != localKey) || key.hasPrefix(Keys.scopePrefix) {
             UserDefaults.standard.removeObject(forKey: key)
         }
         TenantStore.deleteAll()
@@ -284,7 +485,7 @@ final class AppSettings {
     func migrateLocalToServer(target: TenantInfo) async throws -> MigrationReport {
         guard isConfigured, auth.isLoggedIn else { throw AuthError.notLoggedIn }
         guard target.canWrite else {
-            throw APIError(status: 403, message: "Keine Schreibberechtigung für Mandant „\(target.slug)“.")
+            throw APIError(status: 403, message: "Keine Schreibberechtigung für Mandant «\(target.slug)».")
         }
         guard TenantStore.hasLocalData() else {
             throw APIError(status: 404, message: "Keine lokalen Daten vorhanden.")
@@ -299,6 +500,7 @@ final class AppSettings {
         let provider: @MainActor () -> APIClient = { [weak self] in
             self?.serverAPI ?? APIClient(baseURL: URL(string: "http://localhost")!) { _ in throw AuthError.notLoggedIn }
         }
+        backgroundStores[target.slug] = nil
         let server = TenantStore(tenant: target, api: provider)
         server.autoSyncEnabled = false
         await Self.completeSync(server)   // aktuellen Server-Stand holen
@@ -313,6 +515,8 @@ final class AppSettings {
         // Erst jetzt umschalten: Servermodus mit dem Zielmandanten
         if let me: MeResponse = try? await serverAPI.get("api/me") {
             tenants = me.tenants
+            sharedVehicles = me.sharedVehicles ?? []
+            UserDefaults.standard.set(try? JSONEncoder().encode(sharedVehicles), forKey: Keys.sharedVehicles)
             displayName = me.displayName?.nilIfEmpty ?? me.name?.nilIfEmpty
             UserDefaults.standard.set(displayName, forKey: Keys.displayName)
             UserDefaults.standard.set(try? JSONEncoder().encode(me.tenants), forKey: "tenants")
@@ -375,6 +579,7 @@ final class AppSettings {
         } else {
             tenants = []
         }
+        sharedVehicles = Self.cachedSharedVehicles()
         tenantsLoaded = false
     }
 
@@ -410,14 +615,24 @@ enum Keychain {
          kSecAttrAccount as String: key]
     }
 
-    static func set(_ value: String, for key: String) {
-        SecItemDelete(query(key) as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = query(key)
-        add[kSecValueData as String] = Data(value.utf8)
+    /// Wert setzen (leer = löschen). Rückgabe: gespeichert bzw. gelöscht (Q14). Ein bestehender Eintrag wird
+    /// aktualisiert statt zuerst gelöscht – schlägt das Schreiben fehl, bleibt der bisherige Wert erhalten.
+    @discardableResult
+    static func set(_ value: String, for key: String) -> Bool {
+        guard !value.isEmpty else {
+            let status = SecItemDelete(query(key) as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
         // Nur dieses Gerät: Token wandert nicht in Backups/auf andere Geräte
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        let attributes: [String: Any] = [kSecValueData as String: data,
+                                         kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let updated = SecItemUpdate(query(key) as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
+        var add = query(key)
+        for (k, v) in attributes { add[k] = v }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     static func get(_ key: String) -> String? {
@@ -428,6 +643,22 @@ enum Keychain {
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
               let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// UserDefaults-Marker: App wurde auf diesem Gerät schon gestartet (fehlt nach einer Neuinstallation).
+    static let installMarkerKey = "keychainInstallMarker"
+
+    /// Keychain-Einträge überleben das Löschen der App. Beim ersten Start nach einer (Neu-)Installation alle
+    /// Einträge der App entfernen (I1: kein Refresh-Token einer früheren Installation/eines früheren Servers).
+    /// Nur bei entsperrtem Gerät: vor der ersten Entsperrung sind UserDefaults nicht lesbar (Marker fehlte
+    /// scheinbar) – dann beim nächsten Start.
+    @MainActor
+    static func removeAllAfterFreshInstall() {
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: installMarkerKey) else { return }
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword] as CFDictionary)
+        defaults.set(true, forKey: installMarkerKey)
     }
 }
 

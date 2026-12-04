@@ -22,7 +22,7 @@ struct TripFacts {
 
 /// Vorschlagsstufen (rein, ohne Seiteneffekte):
 /// (1) Regeln (`PurposeRule`; kleinere `priority` gewinnt – wie `TenantStore.ruleList`) bzw. Standardkategorie des Zielorts,
-/// (2) Kalendertermin ±2 h am Ziel, (3) Wiederholungsmuster (≥ 3× in 4 Wochen gleich bestätigt).
+/// (2) Kalendertermin am Ziel (±6 h um die Ankunft, Umkreis 1 km; zeitnahe bevorzugt), (3) Wiederholungsmuster (≥ 3× in 4 Wochen gleich bestätigt).
 /// Stufe (4) LLM liegt im `GeoClient` und wird vom `TripCoordinator` nur ohne Privatmodus aufgerufen.
 enum RuleEngine {
     struct CustomerName {
@@ -30,7 +30,12 @@ enum RuleEngine {
         var name: String
     }
 
-    static let calendarWindow: TimeInterval = 2 * 3600
+    /// Suchfenster für Termine um die Ankunft (früh losgefahren, Termin später am Tag bzw. Rückfahrt danach)
+    static let calendarWindow: TimeInterval = 6 * 3600
+    /// Bis hierhin gilt ein Termin als zeitnah (höhere Sicherheit)
+    static let calendarCloseWindow: TimeInterval = 2 * 3600
+    /// Umkreis, in dem Terminort und Ziel als «gleicher Ort» gelten (Parkplatz, Nachbargebäude)
+    static let calendarRadius: Double = 1000
     static let patternWindow: TimeInterval = 28 * 86_400
     static let patternMinCount = 3
 
@@ -83,7 +88,7 @@ enum RuleEngine {
             let name = facts.endPlaceName ?? "Zielort"
             return TripSuggestion(category: cat, purpose: nil, customerId: facts.endPlaceCustomerId,
                                   confidence: 0.8,
-                                  reason: "Standardkategorie des Orts „\(name)“: \(TripCategoryText.label(cat))",
+                                  reason: "Standardkategorie des Orts «\(name)»: \(TripCategoryText.label(cat))",
                                   source: "rule")
         }
         return nil
@@ -160,16 +165,19 @@ enum RuleEngine {
     static func calendarSuggestion(facts f: TripFacts, appointments: [CalendarAppointment],
                                    customers: [CustomerName]) -> TripSuggestion? {
         let arrival = f.end ?? f.start
-        var best: (score: Double, appointment: CalendarAppointment, customerId: String?, geo: Bool)?
+        var best: (score: Double, appointment: CalendarAppointment, customerId: String?, geo: Bool, delta: TimeInterval)?
         for a in appointments {
-            // Termin beginnt ±2 h um die Ankunft bzw. läuft während der Fahrt
-            let near = abs(a.start.timeIntervalSince(arrival)) <= calendarWindow
-                || (a.start <= arrival && a.end >= f.start)
-            guard near, !a.title.isEmpty else { continue }
+            // Termin beginnt bis ±6 h um die Ankunft bzw. läuft während der Fahrt
+            let delta = a.start.timeIntervalSince(arrival)
+            let overlaps = a.start <= arrival && a.end >= f.start
+            guard abs(delta) <= calendarWindow || overlaps, !a.title.isEmpty else { continue }
 
             var geoMatch = false
+            var geoScore = 0.0
             if let la = a.lat, let lo = a.lon, let el = f.endLat, let en = f.endLon {
-                geoMatch = GeoMath.distance(lat1: la, lon1: lo, lat2: el, lon2: en) <= 400
+                let d = GeoMath.distance(lat1: la, lon1: lo, lat2: el, lon2: en)
+                geoMatch = d <= calendarRadius
+                geoScore = geoMatch ? 1.0 - 0.2 * d / calendarRadius : 0   // näher am Ziel = besser
             }
             let text = max(similarity(a.location, f.endLabel), similarity(a.location, f.endPlaceName),
                            similarity(a.title, f.endPlaceName))
@@ -179,21 +187,28 @@ enum RuleEngine {
             let customerId = customer?.id ?? f.endPlaceCustomerId
             guard geoMatch || text >= 0.65 || customer != nil else { continue }
 
-            var score = geoMatch ? 1.0 : text
+            var score = max(geoScore, text)
             if customer != nil { score += 0.3 }
-            score -= abs(a.start.timeIntervalSince(arrival)) / (calendarWindow * 10)   // näher = besser
+            // zeitlich näher = besser (laufender Termin zählt wie zeitgleich)
+            score -= (overlaps ? 0 : abs(delta)) / (calendarWindow * 4)
             if best == nil || score > best!.score {
-                best = (score, a, customerId, geoMatch)
+                best = (score, a, customerId, geoMatch, overlaps ? 0 : delta)
             }
         }
         guard let hit = best else { return nil }
         var confidence = 0.7
         if hit.geo { confidence += 0.1 }
         if hit.customerId != nil { confidence += 0.05 }
+        if abs(hit.delta) > calendarCloseWindow { confidence -= 0.15 }   // weiter weg: nur Vorschlag
         let time = hit.appointment.start.formatted(date: .omitted, time: .shortened)
+        var reason = "Kalendertermin um \(time) passt zum Ziel"
+        if abs(hit.delta) > calendarCloseWindow {
+            let hours = Int((abs(hit.delta) / 3600).rounded())
+            reason += " (\(hours) h \(hit.delta > 0 ? "nach" : "vor") der Ankunft)"
+        }
         return TripSuggestion(category: "business", purpose: String(hit.appointment.title.prefix(120)),
                               customerId: hit.customerId, confidence: min(confidence, 0.9),
-                              reason: "Kalendertermin um \(time) passt zum Ziel", source: "calendar")
+                              reason: reason, source: "calendar")
     }
 
     // MARK: Stufe 3 – Wiederholungsmuster

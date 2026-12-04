@@ -3,10 +3,12 @@
 Einbinden in main.py:  from . import intel;  app.include_router(intel.router)
 
 Bewusst ohne Import aus main.py (kein Zirkelimport): Mandantenrecht wird direkt aus den
-Token-Gruppen gelesen (gleiche Logik wie main.tenant_access, aber ohne DB-Zugriff).
+Token-Gruppen gelesen (gleiche Logik wie main.tenant_access). Nur ohne Mitgliedschaft wird die DB nach
+Fahrzeugfreigaben gefragt (docs/FAHRZEUG-TEILEN.md): Geo mit irgendeiner aktiven Freigabe, Vorschläge/
+Bildauswertung mit einer schreibenden Freigabe im Mandanten.
 
 Rate-Limits je Benutzer (gleitendes Fenster; STATE_BACKEND=redis → gemeinsam für alle Worker/Replikas,
-sonst je Prozess; Ausfall des gemeinsamen Zustands → fail-open):
+sonst je Prozess; Ausfall des gemeinsamen Zustands → lokal mit Budget-Anteil je Prozess):
   INTEL_RATE_SUGGEST  Anfragen/Minute für /trips/suggest, Default 60
   INTEL_RATE_GEO      Anfragen/Minute für /api/geo/*, Default 30
   INTEL_RATE_SCAN     Anfragen/Minute für /scan (Bildauswertung), Default 20 – geprüft bevor der Body
@@ -14,7 +16,7 @@ sonst je Prozess; Ausfall des gemeinsamen Zustands → fail-open):
 Je Upstream begrenzt geo.Upstream die Gleichzeitigkeit (sofort 503) und sperrt nach Fehlern kurz.
 
 Reverse-Geocoding: POST /api/geo/reverse {lat, lon} – Koordinaten nicht in der URL (Access-Logs).
-GET mit Query-Parametern bleibt eine Version lang erhalten (deprecated).
+Das frühere GET mit Query-Parametern ist entfernt (Review X15; App und Web nutzen nur POST) → 405.
 """
 import datetime as dt
 import logging
@@ -24,16 +26,17 @@ import time
 from collections import deque
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import classify, geo, security, state, vision
+from . import classify, geo, security, shares, state, vision
 from .auth import TENANT_SLUG, User, can_write, require_user
 from .classify import PrivateTrip, SuggestRequest
+from .db import SessionLocal
 from .geo import GeoNoResult, GeoUnavailable, InvalidTrack, UpstreamBusy, UpstreamError
 from .schemas import Clean
 
@@ -76,10 +79,14 @@ class RateLimiter:
                 retry = shared.window(key, limit, self.window)
             except state.StateUnavailable:
                 security.state_error("rate_limit")
+                self._local(key, security.local_budget(limit))   # Ausfall: Anteil am Budget je Prozess (X5)
                 return
             if retry:
                 self._reject(key, retry)
             return
+        self._local(key, limit)
+
+    def _local(self, key: str, limit: int) -> None:
         now = time.monotonic()
         with self.lock:
             if len(self.hits) > 10_000:   # Speicher begrenzen: leere/alte Einträge verwerfen
@@ -121,9 +128,12 @@ _limit = env_limit
 
 # ---------- Zugriff ----------
 def geo_user(user: CurrentUser) -> User:
-    """Geo: irgendein Mandantenrecht (lesen genügt)."""
+    """Geo: irgendein Mandantenrecht (lesen genügt) oder eine aktive Fahrzeugfreigabe."""
     if not user.tenants:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Kein Mandant zugeordnet")
+        with SessionLocal() as db:
+            shared = shares.has_any(db, user.sub)
+        if not shared:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Kein Mandant zugeordnet")
     limiter.check(f"geo:{user.sub}", _limit("INTEL_RATE_GEO", 30))
     return user
 
@@ -133,7 +143,11 @@ GeoUser = Annotated[User, Depends(geo_user)]
 
 def write_access(tenant: str, user: CurrentUser) -> User:
     slug = tenant.lower()
-    role = user.tenants.get(slug) if len(slug) <= 64 and TENANT_SLUG.match(slug) else None
+    valid = len(slug) <= 64 and TENANT_SLUG.match(slug)
+    role = user.tenants.get(slug) if valid else None
+    if role is None and valid:               # kein Mitglied: Fahrzeugfreigabe (Rolle der Freigabe)
+        with SessionLocal() as db:
+            role = shares.tenant_role(db, slug, user.sub)
     if role is None:
         security.mark_probe("forbidden_tenant")
         security.event("forbidden_tenant", status=403, tenant=slug, reason="kein Mandantenrecht")
@@ -286,14 +300,6 @@ def geo_reverse_post(req: LatLon, _: GeoUser):
     """Reverse-Geocoding; Koordinaten im Body (nicht in URL/Access-Log)."""
     return _reverse(req.lat, req.lon)
 
-
-@router.get("/api/geo/reverse", response_model=ReverseResult, deprecated=True)
-def geo_reverse(_: GeoUser, response: Response,
-                lat: Annotated[float, Query(ge=-90, le=90, allow_inf_nan=False)],
-                lon: Annotated[float, Query(ge=-180, le=180, allow_inf_nan=False)]):
-    """Veraltet: POST verwenden. Das Zugriffslog enthält keine Query-Strings (logfilter)."""
-    response.headers["Deprecation"] = "true"
-    return _reverse(lat, lon)
 
 
 @router.post("/api/t/{tenant}/trips/suggest", response_model=Suggestion,

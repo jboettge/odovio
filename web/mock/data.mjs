@@ -43,6 +43,8 @@ export const USERS = {
   treuhand: { sub: 'u-treuhand', username: 'treuhand', name: 'Treuhand Keller', email: 'keller@treuhand.example', tenants: { privat: 'read', 'muster-ag': 'read' } },
   lea: { sub: 'u-lea', username: 'lea', name: 'Lea Fischer', email: 'lea@muster-ag.example', tenants: { 'muster-ag': 'write' } },
   neu: { sub: 'u-neu', username: 'neu', name: 'Nora Neu', email: 'nora@example.ch', tenants: {} },
+  // kein Mitglied: Skoda Octavia (privat) per Fahrzeugfreigabe geteilt (Fahrzeug-Scope, docs/FAHRZEUG-TEILEN.md)
+  mia: { sub: 'u-mia', username: 'mia', name: 'Mia Brunner', email: 'mia@example.ch', tenants: {} },
 }
 
 export const ENTITY_KEYS = {
@@ -55,6 +57,8 @@ export const ENTITY_KEYS = {
 export class Tenant {
   constructor(slug) {
     this.slug = slug
+    /** Anzeigename (Einladung, geteilte Fahrzeuge) */
+    this.name = slug
     this.seq = 0
     this.head = '0'.repeat(64)
     this.rows = Object.fromEntries(Object.keys(ENTITY_KEYS).map((e) => [e, new Map()]))
@@ -62,6 +66,10 @@ export class Tenant {
     this.anchors = []
     this.members = []
     this.blobs = new Map()
+    /** Fahrzeugfreigaben {id, vehicle_id, user_sub, user_name, role, created_by, created_at, revoked_at} */
+    this.shares = []
+    /** Einladungen {id, vehicle_id, token_hash, role, created_by, created_by_name, created_at, expires_at, used_at, used_by, revoked_at} */
+    this.invites = []
     /** Änderungsprotokoll [seq, entity, id] in Seq-Reihenfolge (für effizientes /changes bei grossen Daten) */
     this.log = []
   }
@@ -183,7 +191,7 @@ function place(t, actor, when, p) {
 }
 
 function vehicleBase(v) {
-  return { make: null, model: null, plate: null, fuel_type: 'benzin', initial_km: 0, purchase_price: null, ownership: null, private_use_method: null, annual_fixed_costs: null, ...v }
+  return { make: null, model: null, plate: null, fuel_type: 'benzin', initial_km: 0, purchase_price: null, ownership: null, private_use_method: null, annual_fixed_costs: null, vin: null, ...v }
 }
 
 function tripRow(vehicleId, driver, start, end, kmStart, kmEnd, extra = {}) {
@@ -246,8 +254,11 @@ function simulate({ vehicle, driver, from, today, tripsFrom, rand, places, custo
       const end = new Date(start.getTime() + (tr.km * 1.4 + 6) * 60_000)
       let kmStart = kmNow
       const isCurMonth = monthOf(isoTs(start)) === cur
-      // Lücke von 12 km im laufenden Monat (Fahrt nicht erfasst)
-      if (isCurMonth && !business && !gapDone && d.getDate() >= 12 && tr.cat === 'commute' && tr.h < 12) {
+      // Lücke von 12 km im laufenden Monat (Fahrt nicht erfasst) – ab dem 12., am Monatsanfang ab heute bzw.
+      // gestern (sonst gäbe es vor dem 12. keine Lücke und die Demo/Tests hingen vom Datum ab)
+      const gapFrom = Math.min(12, Math.max(1, today.getDate() - 1))
+      const gapTrip = (tr.cat === 'commute' && tr.h < 12) || d.getDate() === today.getDate()
+      if (isCurMonth && !business && !gapDone && d.getDate() >= gapFrom && gapTrip) {
         kmStart += 12
         gapDone = true
       }
@@ -298,7 +309,8 @@ function simulate({ vehicle, driver, from, today, tripsFrom, rand, places, custo
   const initialKm = offset
 
   // Laufender Monat: die letzten 4 Fahrten unbestätigt, 2 davon mit geschätztem km-Stand
-  const curTrips = events.filter((e) => e.kind === 'trip' && monthOf(e.row.start_at) === cur)
+  // (am Monatsanfang auch aus dem Vormonat, der noch nicht abgeschlossen ist – sonst hinge die Demo vom Datum ab)
+  const curTrips = events.filter((e) => e.kind === 'trip' && monthOf(e.row.start_at) >= prevMonth)
   const open = curTrips.slice(-4)
   for (const [i, e] of open.entries()) {
     e.row.status = e.row.category === 'commute' && i > 0 ? 'suggested' : 'draft'
@@ -320,6 +332,7 @@ export function buildDemo(now = new Date()) {
   // ================= privat =================
   {
     const t = new Tenant('privat')
+    t.name = 'Familie Muster'
     tenants.privat = t
     const jakob = USERS.jakob
     const anna = USERS.anna
@@ -359,11 +372,20 @@ export function buildDemo(now = new Date()) {
       t.record('material_article', { id: did(8), name: 'Scheibenwischer-Set', part_number: null, unit: 'Set', unit_price: 39.9, category: 'Verschleiss', vehicle_id: null, note: 'Bosch Aerotwin' }, 'create', actor, start),
     ]
 
-    const skoda = t.record('vehicle', vehicleBase({ id: did(9), name: 'Skoda Octavia', make: 'Skoda', model: 'Octavia Combi', plate: 'ZH 123 456', fuel_type: 'benzin', initial_km: 0, purchase_price: 38900, ownership: 'private', annual_fixed_costs: 2350 }), 'create', actor, start)
+    const skoda = t.record('vehicle', vehicleBase({ id: did(9), name: 'Skoda Octavia', make: 'Skoda', model: 'Octavia Combi', plate: 'ZH 123 456', vin: 'TMBJJ7NE5L0123456', fuel_type: 'benzin', initial_km: 0, purchase_price: 38900, ownership: 'private', annual_fixed_costs: 2350 }), 'create', actor, start)
     const corolla = t.record('vehicle', vehicleBase({ id: did(9), name: 'Toyota Corolla', make: 'Toyota', model: 'Corolla Hybrid', plate: 'ZH 987 654', fuel_type: 'hybrid', initial_km: 0, ownership: 'private', annual_fixed_costs: 1900 }), 'create', anna.name, start)
 
     const tripsFrom = new Date(today.getFullYear(), today.getMonth() - 5, 1)
     const sim = simulate({ t, vehicle: skoda, driver: jakob, actor, from: start, today, tripsFrom, rand: rng(42), places, customers, targetKm: 53410, consumption: 6.4, business: false })
+    // Eine Fahrt im Skoda fuhr Mia (geteiltes Fahrzeug): für sie ungekürzt, für andere Geteilte nur Fahrer/Zeit/km
+    const miaTrip = sim.events.find((e) => e.kind === 'trip')
+    if (miaTrip) {
+      Object.assign(miaTrip.row, {
+        driver_sub: USERS.mia.sub, driver_name: USERS.mia.name, start_place_id: null, end_place_id: null, start_label: 'Zürich Altstetten',
+        end_label: 'Winterthur', category: 'business', purpose: 'Kundenbesuch Winterthur', customer_id: null, suggestion_category: 'business',
+      })
+    }
+    t.shares.push({ id: '5a4e0000-0000-4000-a000-000000000001', vehicle_id: skoda.id, user_sub: USERS.mia.sub, user_name: USERS.mia.name, role: 'write', created_by: jakob.sub, created_at: addDays(tripsFrom, -3).toISOString(), revoked_at: null })
     const sim2 = simulate({ t, vehicle: corolla, driver: anna, actor: anna.name, from: start, today, tripsFrom: addDays(today, 1), rand: rng(7), places, customers, targetKm: 28745, consumption: 4.6, business: false })
     skoda.initial_km = sim.initialKm
     corolla.initial_km = sim2.initialKm
@@ -431,15 +453,16 @@ export function buildDemo(now = new Date()) {
     }
 
     t.members = [
-      { id: 'm-jakob', username: 'jakob', name: jakob.name, email: jakob.email, role: 'admin', source: 'keycloak', last_activity_at: new Date(now.getTime() - 3_600_000).toISOString() },
-      { id: 'm-anna', username: 'anna', name: anna.name, email: anna.email, role: 'write', source: 'keycloak', last_activity_at: addDays(today, -2).toISOString() },
-      { id: 'm-treuhand', username: 'treuhand', name: USERS.treuhand.name, email: USERS.treuhand.email, role: 'read', source: 'keycloak', last_activity_at: addDays(today, -21).toISOString() },
+      { id: 'u-jakob', username: 'jakob', name: jakob.name, email: jakob.email, role: 'admin', source: 'keycloak', last_activity_at: new Date(now.getTime() - 3_600_000).toISOString() },
+      { id: 'u-anna', username: 'anna', name: anna.name, email: anna.email, role: 'write', source: 'keycloak', last_activity_at: addDays(today, -2).toISOString() },
+      { id: 'u-treuhand', username: 'treuhand', name: USERS.treuhand.name, email: USERS.treuhand.email, role: 'read', source: 'keycloak', last_activity_at: addDays(today, -21).toISOString() },
     ]
   }
 
   // ================= muster-ag =================
   {
     const t = new Tenant('muster-ag')
+    t.name = 'Muster AG'
     tenants['muster-ag'] = t
     const jakob = USERS.jakob
     const lea = USERS.lea
@@ -458,9 +481,9 @@ export function buildDemo(now = new Date()) {
     for (const e of sim.events.sort((a, b) => a.when - b.when)) t.record(e.kind, e.row, 'create', lea.name, e.when)
     t.record('maintenance', { id: did(11), vehicle_id: caddy.id, date: isoDate(addDays(today, -60)), km: 18230 - 2300, title: 'Service', cost: 512.4, note: null, next_due_km: 18230 + 12000, next_due_date: null }, 'create', actor, addDays(today, -60))
     t.members = [
-      { id: 'm-jakob', username: 'jakob', name: jakob.name, email: jakob.email, role: 'admin', source: 'keycloak', last_activity_at: new Date(now.getTime() - 7_200_000).toISOString() },
-      { id: 'm-lea', username: 'lea', name: lea.name, email: lea.email, role: 'write', source: 'keycloak', last_activity_at: addDays(today, -1).toISOString() },
-      { id: 'm-treuhand', username: 'treuhand', name: USERS.treuhand.name, email: USERS.treuhand.email, role: 'read', source: 'keycloak', last_activity_at: null },
+      { id: 'u-jakob', username: 'jakob', name: jakob.name, email: jakob.email, role: 'admin', source: 'keycloak', last_activity_at: new Date(now.getTime() - 7_200_000).toISOString() },
+      { id: 'u-lea', username: 'lea', name: lea.name, email: lea.email, role: 'write', source: 'keycloak', last_activity_at: addDays(today, -1).toISOString() },
+      { id: 'u-treuhand', username: 'treuhand', name: USERS.treuhand.name, email: USERS.treuhand.email, role: 'read', source: 'keycloak', last_activity_at: null },
     ]
   }
 
@@ -564,8 +587,8 @@ export function buildLarge(now = new Date(), { tripsPerVehicle = 30_000, fuelTot
         ev(at(day, 12, 0), 'maintenance_item', { id: did(12), maintenance_id: mid, label: 'Motoröl gewechselt', done: true, position: 0 })
       }
     }
-    // laufender Monat: die letzten 4 Fahrten offen
-    const open = monthTrips.get(cur) ?? []
+    // die letzten 4 Fahrten offen (laufender bzw. am Monatsanfang auch Vormonat – beide nicht abgeschlossen)
+    const open = [...(monthTrips.get(prevMonth) ?? []), ...(monthTrips.get(cur) ?? [])]
     for (const row of open.slice(-4)) {
       row.status = 'suggested'
     }

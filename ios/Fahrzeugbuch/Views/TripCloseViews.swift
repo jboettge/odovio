@@ -923,32 +923,45 @@ struct TripReportsView: View {
                 Text("Für Spesenabrechnung und Treuhand (z. B. Ablage in Paperless).")
             }
 
-            Section {
-                Stepper(value: $year, in: 2000...2100) {
-                    LabeledContent("Jahr", value: String(year))
+            // Geteiltes Fahrzeug: Jahresbericht/Steuerposten nur im Fahrzeugbuch des Eigentümers
+            if store.isVehicleScoped {
+                Section {
+                    Label("Jahresbericht und Steuerposten erstellt das Fahrzeugbuch des Eigentümers. Fahrten anderer "
+                          + "Personen erscheinen in PDF und CSV nur mit Zeit und Kilometern.", systemImage: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(Color.neutralText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("Geteiltes Fahrzeug")
                 }
-                if loadingReport {
-                    HStack { Text("Lade Jahresbericht …"); Spacer(); ProgressView() }
+            } else {
+                Section {
+                    Stepper(value: $year, in: 2000...2100) {
+                        LabeledContent("Jahr", value: String(year))
+                    }
+                    if loadingReport {
+                        HStack { Text("Lade Jahresbericht …"); Spacer(); ProgressView() }
+                    }
+                    if let reportError {
+                        Label(reportError, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(Color.warningText)
+                    }
+                } header: {
+                    Text("Jahresbericht")
                 }
-                if let reportError {
-                    Label(reportError, systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(Color.warningText)
-                }
-            } header: {
-                Text("Jahresbericht")
-            }
 
-            if let r = report {
-                reportSections(r)
-            }
-
-            Section {
-                downloadButton("Jahresbericht-PDF erstellen", icon: "doc.text.magnifyingglass", key: "year") {
-                    await loadYearPDF()
+                if let r = report {
+                    reportSections(r)
                 }
-                fileLinks(yearPDF)
-            } footer: {
-                Text(report?.disclaimer ?? "Keine Steuer- oder Rechtsberatung. Annahmen – mit Treuhand prüfen.")
+
+                Section {
+                    downloadButton("Jahresbericht-PDF erstellen", icon: "doc.text.magnifyingglass", key: "year") {
+                        await loadYearPDF()
+                    }
+                    fileLinks(yearPDF)
+                } footer: {
+                    Text(report?.disclaimer ?? "Keine Steuer- oder Rechtsberatung. Annahmen – mit Treuhand prüfen.")
+                }
             }
         }
         .navigationTitle("Berichte")
@@ -1138,6 +1151,7 @@ struct TripReportsView: View {
     }
 
     private func loadReport() async {
+        if store.isVehicleScoped { return }   // Server: 403 im Fahrzeug-Scope
         if store.isLocal {
             report = LocalReports.yearReport(store: store, vehicle: vehicle, year: year)
             reportError = nil

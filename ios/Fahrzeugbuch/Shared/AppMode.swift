@@ -64,6 +64,16 @@ struct ModeCapabilities: Equatable {
     static func of(_ mode: AppMode?) -> ModeCapabilities {
         mode == .local ? .local : .server
     }
+
+    /// Geteiltes Fahrzeug (Fahrzeug-Scope): keine Mitglieder, keine Aktivität, keine Integritätsprüfung des
+    /// fremden Fahrzeugbuchs (Server: 403).
+    var vehicleScoped: ModeCapabilities {
+        var c = self
+        c.members = false
+        c.activity = false
+        c.integrityServer = false
+        return c
+    }
 }
 
 /// Bezeichnung des Benutzers im Lokalmodus (Verlauf, Abschluss, Fahrer).

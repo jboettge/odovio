@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { authState, isAuthenticated, login } from './auth/oidc'
 import { gate, type GateMeta } from './lib/roles'
-import { loadMe, role, selectTenant, session } from './store/session'
+import { loadMe, role, scoped, selectTenant, session } from './store/session'
 import { abortNavigation } from './api/navigation'
 
 declare module 'vue-router' {
@@ -13,20 +13,22 @@ declare module 'vue-router' {
 export const routes: RouteRecordRaw[] = [
   { path: '/', name: 'start', component: () => import('./views/StartView.vue'), meta: { public: true, title: 'Start' } },
   { path: '/auth/callback', name: 'callback', component: () => import('./views/CallbackView.vue'), meta: { public: true, title: 'Anmeldung' } },
-  { path: '/uebersicht', name: 'dashboard', component: () => import('./views/DashboardView.vue'), meta: { minRole: 'read', title: 'Übersicht' } },
+  // Einladung zu einem geteilten Fahrzeug (QR-Code): ohne Anmeldung erreichbar, Token wird sofort aus der URL entfernt
+  { path: '/einladung/:token?', name: 'invite', component: () => import('./views/InviteView.vue'), meta: { public: true, title: 'Einladung' } },
+  { path: '/uebersicht', name: 'dashboard', component: () => import('./views/DashboardView.vue'), meta: { minRole: 'read', scope: true, title: 'Übersicht' } },
   {
     path: '/fahrzeuge/:vid',
     component: () => import('./views/vehicle/VehicleView.vue'),
-    meta: { minRole: 'read' },
+    meta: { minRole: 'read', scope: true },
     props: true,
     children: [
-      { path: '', name: 'vehicle', component: () => import('./views/vehicle/VehicleOverview.vue'), meta: { minRole: 'read', title: 'Fahrzeug' } },
-      { path: 'fahrten', name: 'vehicle-trips', component: () => import('./views/vehicle/VehicleTrips.vue'), meta: { minRole: 'read', title: 'Fahrten' } },
-      { path: 'tanken', name: 'vehicle-fuel', component: () => import('./views/vehicle/VehicleFuel.vue'), meta: { minRole: 'read', title: 'Tankvorgänge' } },
-      { path: 'wartungen', name: 'vehicle-maintenance', component: () => import('./views/vehicle/VehicleMaintenance.vue'), meta: { minRole: 'read', title: 'Wartungen' } },
-      { path: 'kilometerstaende', name: 'vehicle-odometer', component: () => import('./views/vehicle/VehicleOdometer.vue'), meta: { minRole: 'read', title: 'Kilometerstände' } },
-      { path: 'berichte', name: 'vehicle-reports', component: () => import('./views/vehicle/VehicleReports.vue'), meta: { minRole: 'read', title: 'Berichte' } },
-      { path: 'monatsabschluss', name: 'vehicle-close', component: () => import('./views/vehicle/VehicleMonthClose.vue'), meta: { minRole: 'write', title: 'Monatsabschluss' } },
+      { path: '', name: 'vehicle', component: () => import('./views/vehicle/VehicleOverview.vue'), meta: { minRole: 'read', scope: true, title: 'Fahrzeug' } },
+      { path: 'fahrten', name: 'vehicle-trips', component: () => import('./views/vehicle/VehicleTrips.vue'), meta: { minRole: 'read', scope: true, title: 'Fahrten' } },
+      { path: 'tanken', name: 'vehicle-fuel', component: () => import('./views/vehicle/VehicleFuel.vue'), meta: { minRole: 'read', scope: true, title: 'Tankvorgänge' } },
+      { path: 'wartungen', name: 'vehicle-maintenance', component: () => import('./views/vehicle/VehicleMaintenance.vue'), meta: { minRole: 'read', scope: true, title: 'Wartungen' } },
+      { path: 'kilometerstaende', name: 'vehicle-odometer', component: () => import('./views/vehicle/VehicleOdometer.vue'), meta: { minRole: 'read', scope: true, title: 'Kilometerstände' } },
+      { path: 'berichte', name: 'vehicle-reports', component: () => import('./views/vehicle/VehicleReports.vue'), meta: { minRole: 'read', scope: true, title: 'Berichte' } },
+      { path: 'monatsabschluss', name: 'vehicle-close', component: () => import('./views/vehicle/VehicleMonthClose.vue'), meta: { minRole: 'write', scope: false, title: 'Monatsabschluss' } },
     ],
   },
   { path: '/aktivitaet', name: 'activity', component: () => import('./views/ActivityView.vue'), meta: { minRole: 'read', title: 'Aktivität' } },
@@ -76,7 +78,7 @@ router.beforeEach(async (to) => {
   if (typeof buch === 'string' && buch && buch !== session.tenant) {
     if (!selectTenant(buch)) return { name: 'forbidden', query: { from: to.fullPath, buch } }
   }
-  const result = gate(meta, { authenticated: true, role: role.value, tenant: session.tenant })
+  const result = gate(meta, { authenticated: true, role: role.value, tenant: session.tenant, scoped: scoped.value })
   if (result === 'choose-tenant') return { name: 'start', query: { returnTo: to.fullPath } }
   if (result === 'forbidden') return { name: 'forbidden', query: { from: to.fullPath } }
   return true

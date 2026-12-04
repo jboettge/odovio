@@ -111,6 +111,26 @@ def _membership(r, d: dict) -> str:
     return f"Rolle von {who}: {role}"
 
 
+SHARE_ROLE_LABEL = {"write": "Bearbeiten", "read": "Lesen"}
+
+
+def _vehicle_share(r, d: dict) -> str:
+    """Fahrzeugfreigaben/Einladungen (docs/FAHRZEUG-TEILEN.md)."""
+    who, role = d.get("user_name") or "?", SHARE_ROLE_LABEL.get(d.get("role"), d.get("role") or "?")
+    action = d.get("action")
+    if action == "invite":
+        return f"Einladung zum Teilen erstellt ({role})"
+    if action == "invite_revoke":
+        return "Einladung zum Teilen widerrufen"
+    if action == "accept":
+        return f"Fahrzeug geteilt mit {who} ({role})" if r.action == "create" else f"Freigabe für {who}: {role}"
+    if action == "revoke":
+        return f"Freigabe für {who} entzogen"
+    if action == "leave":
+        return f"{who} hat die Freigabe aufgegeben"
+    return "Fahrzeugfreigabe"
+
+
 def summary(r, d: dict, lk: Lookup) -> str:
     e = r.entity
     if e == "trip":
@@ -147,6 +167,8 @@ def summary(r, d: dict, lk: Lookup) -> str:
         text = f"Beleg {ATTACHMENT_LABEL.get(d.get('kind'), 'Datei')}"
     elif e == "membership":
         text = _membership(r, d)
+    elif e == "vehicle_share":
+        text = _vehicle_share(r, d)
     else:
         text = e
     return text[:SUMMARY_MAX]

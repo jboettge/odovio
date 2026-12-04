@@ -1,15 +1,20 @@
 import AppIntents
 import Foundation
 
-// App-Intents „Fahrt starten/beenden“ (Siri, Kurzbefehle, Action-Button).
+// App-Intents „Fahrt starten/beenden“ (Siri, Kurzbefehle, Action-Button) und „Auto verbunden/getrennt“.
 //
-// CarPlay-Trigger (vom Nutzer einzurichten, App → Kurzbefehle → Automation):
-//   • „CarPlay – Verbindet“  → Aktion „Fahrt starten“ (läuft ohne Rückfrage)
-//   • „CarPlay – Trennt“     → Aktion „Fahrt beenden“
-//   Alternativ „Bluetooth – Auto-Freisprecher verbunden/getrennt“ (fragt je nach iOS-Version nach).
+// Auto-Erkennung per Kurzbefehle-Automation (vom Nutzer einzurichten, App → Kurzbefehle → Automation):
+//   • „Bluetooth (Auto) – Verbindet“ bzw. „CarPlay – Verbindet“ → „Auto verbunden“ (Sofort ausführen)
+//   • „… – Trennt“                                              → „Auto getrennt“
+// „Auto verbunden“ ist nur das Signal «im Auto, in diesem Fahrzeug»; die Fahrt startet, sobald iOS die Fahrt
+// erkennt (CoreMotion «automotive», Fenster `CarRouteMatcher.pairingWindow`). Das ist der verlässliche Weg:
+// iOS weckt die App nicht, wenn sich ein Bluetooth-Gerät oder CarPlay verbindet, und die Audio-Route zeigt
+// ein Auto nur, solange es als Audio-Ausgang verbunden ist.
+// Alternativ (ohne Fahrterkennung): „Verbindet“ → „Fahrt starten“, „Trennt“ → „Fahrt beenden“.
 // Die Intents laufen ohne Öffnen der App im Hintergrund; damit die Aufzeichnung dort weiterläuft,
 // braucht es die Standortberechtigung „Immer“ (sonst die App einmal öffnen).
-// Fahrzeug = Standardfahrzeug des geöffneten Mandanten (bzw. das einzige Fahrzeug).
+// Fahrzeug = ausdrücklich gewähltes Standardfahrzeug des geöffneten Mandanten (Einstellungen › Fahrtenbuch)
+// bzw. das einzige Fahrzeug – bei mehreren ohne Wahl startet nichts (klare Meldung statt falscher km-Kette).
 
 struct StartTripIntent: AppIntent {
     static let title: LocalizedStringResource = "Fahrt starten"
@@ -50,6 +55,72 @@ struct StopTripIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let message = await TripCoordinator.shared.stopFromIntent()
+        return .result(dialog: IntentDialog(stringLiteral: message))
+    }
+}
+
+/// Fahrzeug für den Kurzbefehl «Auto verbunden» (Auswahl in der App «Kurzbefehle»).
+struct VehicleEntity: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Fahrzeug"
+    static let defaultQuery = VehicleEntityQuery()
+
+    let id: String
+    let name: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+
+    /// Fahrzeuge des geöffneten Fahrzeugbuchs (bei gesperrtem iPhone aus dem Zwischenspeicher der Automatik).
+    @MainActor
+    static func all() async -> [VehicleEntity] {
+        await TripCoordinator.shared.intentVehicles().map { VehicleEntity(id: $0.id, name: $0.name) }
+    }
+}
+
+struct VehicleEntityQuery: EntityQuery {
+    func entities(for identifiers: [VehicleEntity.ID]) async throws -> [VehicleEntity] {
+        let all = await VehicleEntity.all()
+        return identifiers.compactMap { id in all.first { $0.id == id } }
+    }
+
+    func suggestedEntities() async throws -> [VehicleEntity] {
+        await VehicleEntity.all()
+    }
+}
+
+/// „Auto verbunden“ (Kurzbefehle-Automation «Bluetooth/CarPlay verbindet»): merkt sich die Verbindung zum Auto.
+/// Startet selbst keine Fahrt – ausser iOS hat eben «im Auto» erkannt; sonst startet die Fahrt, sobald iOS die
+/// Fahrt erkennt. Gilt bis «Auto getrennt» bzw. höchstens 12 h (2 h ohne erkannte Autofahrt).
+struct CarConnectedIntent: AppIntent {
+    static let title: LocalizedStringResource = "Auto verbunden"
+    static let description: IntentDescription? = IntentDescription(
+        "Meldet odovio, dass das Auto verbunden ist. Die Fahrt startet, sobald die Fahrt erkannt wird.")
+    static let openAppWhenRun: Bool = false
+
+    /// Fahrzeug dieser Verbindung; leer = Standardfahrzeug
+    @Parameter(title: "Fahrzeug", description: "Leer lassen für das Standardfahrzeug.")
+    var vehicle: VehicleEntity?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let message = await TripCoordinator.shared.carConnectedFromIntent(vehicleId: vehicle?.id,
+                                                                         vehicleName: vehicle?.name)
+        return .result(dialog: IntentDialog(stringLiteral: message))
+    }
+}
+
+/// „Auto getrennt“ (Kurzbefehle-Automation «Bluetooth/CarPlay trennt»): Stopp-Signal wie das Trennen – eine
+/// automatisch gestartete Fahrt endet nach 2 min, sobald das Auto steht.
+struct CarDisconnectedIntent: AppIntent {
+    static let title: LocalizedStringResource = "Auto getrennt"
+    static let description: IntentDescription? = IntentDescription(
+        "Meldet odovio, dass das Auto nicht mehr verbunden ist. Eine automatische Fahrt endet kurz danach.")
+    static let openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let message = await TripCoordinator.shared.carDisconnectedFromIntent()
         return .result(dialog: IntentDialog(stringLiteral: message))
     }
 }

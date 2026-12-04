@@ -31,6 +31,12 @@ struct VehicleDetailView: View {
 
     @State private var pane: Pane
     @State private var export: Export?
+    /// Fahrzeug teilen (Verwalter): Einladungen und Freigaben
+    @State private var showShare = false
+    /// Geteiltes Fahrzeug: eigene Freigabe aufgeben
+    @State private var confirmLeave = false
+    @State private var leaving = false
+    @State private var leaveError: String?
 
     init(vehicle: Vehicle, pane: Pane = .overview) {
         self.vehicle = vehicle
@@ -64,11 +70,26 @@ struct VehicleDetailView: View {
                         exportButton(.vehicle)
                         exportButton(.logbook)
                     }
-                    if showActivity {
+                    if showActivity || canShare {
                         Section("Gemeinsam") {
-                            Button { export = .activity } label: {
-                                Label("Aktivität", systemImage: "clock.arrow.circlepath")
+                            if canShare {
+                                Button { showShare = true } label: {
+                                    Label("Teilen …", systemImage: "person.crop.circle.badge.plus")
+                                }
                             }
+                            if showActivity {
+                                Button { export = .activity } label: {
+                                    Label("Aktivität", systemImage: "clock.arrow.circlepath")
+                                }
+                            }
+                        }
+                    }
+                    if store.isVehicleScoped {
+                        Section("Geteiltes Fahrzeug") {
+                            Button(role: .destructive) { confirmLeave = true } label: {
+                                Label("Freigabe aufgeben …", systemImage: "person.crop.circle.badge.minus")
+                            }
+                            .disabled(leaving)
                         }
                     }
                 } label: {
@@ -84,15 +105,49 @@ struct VehicleDetailView: View {
             case .activity: ModalNavigation { ActivityView(vehicleId: current.id) }
             }
         }
-        .onAppear { store.defaultVehicleId = vehicle.id }   // zuletzt gewählt → Start/Automatik
+        .sheet(isPresented: $showShare) {
+            ModalNavigation { VehicleShareView(vehicle: current) }
+        }
+        .confirmationDialog("Freigabe aufgeben?", isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button("Freigabe aufgeben", role: .destructive) {
+                Task { await leaveShare() }
+            }
+        } message: {
+            Text("«\(current.name)» verschwindet aus deiner App. Deine erfassten Fahrten bleiben im Fahrzeugbuch "
+                 + "des Eigentümers. Für einen erneuten Zugriff braucht es eine neue Einladung.")
+        }
+        .errorAlert($leaveError)
+        // Kein Setzen des Standardfahrzeugs beim blossen Öffnen (Q3): Automatik/Siri/CarPlay nutzen nur die
+        // ausdrückliche Wahl (Einstellungen › Fahrtenbuch bzw. Fahrt starten mit diesem Fahrzeug).
     }
 
     /// Aktivität (wer hat was geändert) nur im Servermodus
     private var showActivity: Bool { !store.isLocal && settings.capabilities.activity }
 
+    /// Teilen nur im Servermodus, als Verwalter des eigenen Fahrzeugbuchs (nicht im Fahrzeug-Scope)
+    private var canShare: Bool {
+        !store.isLocal && !AppMode.isDemo
+            && VehicleScope.allows(.sharing, scoped: store.isVehicleScoped, role: store.tenant.role)
+    }
+
     private var menuLabel: String {
         let base: String = pane == .trips ? "Fahrtenbuch exportieren" : "Fahrzeug-PDF exportieren"
-        return showActivity ? base + " oder Aktivität ansehen" : base
+        var extras: [String] = []
+        if canShare { extras.append("teilen") }
+        if showActivity { extras.append("Aktivität ansehen") }
+        return extras.isEmpty ? base : base + " oder " + extras.joined(separator: " oder ")
+    }
+
+    /// Eigene Freigabe aufgeben (`DELETE …/shares/me`), danach Fahrzeugbücher neu laden.
+    private func leaveShare() async {
+        leaving = true
+        defer { leaving = false }
+        do {
+            try await settings.api.leaveVehicleShare(tenant: store.tenant.slug, vehicleId: current.id)
+            await settings.loadTenants()
+        } catch {
+            leaveError = "Freigabe nicht aufgegeben: \(error.userMessage)"
+        }
     }
 
     private func exportButton(_ e: Export) -> some View {

@@ -199,4 +199,94 @@ final class ServerDecodingTests: XCTestCase {
         XCTAssertTrue(URLError(.timedOut).userMessage.contains("Zeitüberschreitung"))
         XCTAssertTrue(URLError(.serverCertificateUntrusted).userMessage.contains("Zertifikat"))
     }
+
+    // MARK: Fahrzeug teilen (docs/FAHRZEUG-TEILEN.md)
+
+    func testMeWithSharedVehicles() throws {
+        let me = try decode(MeResponse.self, """
+            {"sub": "u1", "tenants": [{"slug": "privat", "role": "admin"}],
+             "shared_vehicles": [{"tenant": "firma", "tenant_name": "Firma AG", "vehicle_id": "v-1",
+                                  "vehicle_name": "Golf", "role": "write"},
+                                 {"tenant": "verein", "tenant_name": null, "vehicle_id": "v-9",
+                                  "vehicle_name": null, "role": "read"}]}
+            """)
+        let shared = try XCTUnwrap(me.sharedVehicles)
+        XCTAssertEqual(shared.map(\.tenant), ["firma", "verein"])
+        XCTAssertEqual(shared[0].tenantName, "Firma AG")
+        XCTAssertEqual(shared[0].vehicleName, "Golf")
+        XCTAssertTrue(shared[0].canWrite)
+        XCTAssertFalse(shared[1].canWrite)
+        XCTAssertEqual(shared[1].displayTenant, "verein")
+        XCTAssertEqual(shared[1].displayVehicle, "Fahrzeug")
+        XCTAssertEqual(shared[0].ref, "firma/v-1")
+        // Ältere Server ohne Feld
+        XCTAssertNil(try decode(MeResponse.self, #"{"sub": "u1", "tenants": []}"#).sharedVehicles)
+        // Cache (UserDefaults, ohne snake_case) übersteht Kodieren/Dekodieren
+        let data = try JSONEncoder().encode(shared)
+        XCTAssertEqual(try JSONDecoder().decode([SharedVehicle].self, from: data), shared)
+    }
+
+    func testCreatedInviteDecoding() throws {
+        let invite = try decode(CreatedVehicleInvite.self, """
+            {"id": "i-1", "token": "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde",
+             "url": "https://www.odovio.ch/einladung/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde",
+             "role": "write", "expires_at": "2026-12-07T10:00:00+00:00",
+             "vehicle": {"id": "v-1", "name": "Golf", "plate": "ZH 123"}}
+            """)
+        XCTAssertEqual(invite.id, "i-1")
+        XCTAssertEqual(invite.role, "write")
+        XCTAssertNotNil(invite.expiryDate)
+        XCTAssertEqual(invite.vehicle?.title, "Golf (ZH 123)")
+        XCTAssertEqual(InviteLink.token(from: invite.url), invite.token)
+        XCTAssertNotNil(invite.shareURL)
+    }
+
+    func testInviteAndShareListsDecoding() throws {
+        let invites = try decode(LenientList<VehicleInviteInfo>.self, """
+            [{"id": "i-1", "role": "read", "expires_at": "2026-12-07T10:00:00Z", "created_at": "2026-11-30T10:00:00Z",
+              "created_by": "Anna"}]
+            """).items
+        XCTAssertEqual(invites.map(\.id), ["i-1"])
+        XCTAssertEqual(invites[0].createdBy, "Anna")
+        XCTAssertNotNil(invites[0].expiryDate)
+        let wrapped = try decode(LenientList<VehicleInviteInfo>.self, #"{"invites": [{"id": 7, "role": "write"}]}"#)
+        XCTAssertEqual(wrapped.items.map(\.id), ["7"])
+        let shares = try decode(LenientList<VehicleShareInfo>.self, """
+            [{"id": "s-1", "user_name": "Beat Muster", "role": "write", "created_at": "2026-11-30T10:00:00+01:00"},
+             {"id": "s-2", "user_name": null, "role": "read", "created_at": null}]
+            """).items
+        XCTAssertEqual(shares.map(\.displayName), ["Beat Muster", "Unbekannt"])
+        XCTAssertNotNil(shares[0].createdDate)
+        XCTAssertTrue(try decode(LenientList<VehicleShareInfo>.self, "{}").items.isEmpty)
+    }
+
+    func testInvitePreviewAndAcceptDecoding() throws {
+        let preview = try decode(InvitePreview.self, """
+            {"tenant": {"slug": "firma", "name": "Firma AG"}, "vehicle": {"id": "v-1", "name": "Golf", "plate": null},
+             "role": "read", "expires_at": "2026-12-07T10:00:00+00:00", "already": null}
+            """)
+        XCTAssertEqual(preview.tenant.title, "Firma AG")
+        XCTAssertEqual(preview.vehicle.title, "Golf")
+        XCTAssertFalse(preview.isMember)
+        XCTAssertFalse(preview.isAlreadyShared)
+        let member = try decode(InvitePreview.self, """
+            {"tenant": {"slug": "firma", "name": null}, "vehicle": {"id": "v-1"}, "role": "write", "already": "member"}
+            """)
+        XCTAssertTrue(member.isMember)
+        XCTAssertEqual(member.tenant.title, "firma")
+
+        let accepted = try decode(InviteAcceptResult.self, #"{"tenant": "firma", "vehicle_id": "v-1", "role": "write"}"#)
+        XCTAssertEqual(accepted.tenant.slug, "firma")
+        XCTAssertEqual(accepted.vehicleId, "v-1")
+        let acceptedObject = try decode(InviteAcceptResult.self,
+                                        #"{"tenant": {"slug": "firma", "name": "Firma AG"}, "vehicle_id": "v-1"}"#)
+        XCTAssertEqual(acceptedObject.tenant.title, "Firma AG")
+        XCTAssertNil(acceptedObject.role)
+    }
+
+    func testInviteNotFoundHasSingleMessage() {
+        XCTAssertEqual(ShareText.inviteError(APIError(status: 404, message: "Einladung abgelaufen")),
+                       ShareText.invalidInvite)
+        XCTAssertTrue(ShareText.inviteError(APIError(status: 409, message: "bereits Mitglied")).contains("Mitglied"))
+    }
 }

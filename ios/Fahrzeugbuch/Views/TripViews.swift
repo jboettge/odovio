@@ -80,6 +80,8 @@ struct TripsListView: View {
     /// Kategorie, die das Formular vorbelegt (Wischen „Geschäftlich“ ohne Zweck)
     @State private var formPreset: TripCategory?
     @State private var toDelete: Trip?
+    /// Fahrt einer anderen Person (geteiltes Fahrzeug): nur Zeit und km
+    @State private var foreignTrip: Trip?
     @State private var route: TripRoute?
     @State private var startPrivate = false
     @State private var search = ""
@@ -115,7 +117,7 @@ struct TripsListView: View {
                         .listRowBackground(Color.clear)
                 }
             }
-            if store.canWrite {
+            if store.canWriteVehicle(vehicle.id) {
                 TripRecordingSection(vehicle: vehicle, startPrivate: $startPrivate,
                                      onStart: { requestStart() },
                                      onStopped: { t in form = EditTarget(value: t) })
@@ -150,18 +152,21 @@ struct TripsListView: View {
                     prompt: "Ort, Zweck oder Kunde suchen")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Section("Stammdaten") {
-                        Button { route = .places } label: { Label("Orte", systemImage: "mappin.and.ellipse") }
-                        Button { route = .customers } label: { Label("Kunden", systemImage: "person.2") }
-                        Button { route = .rules } label: { Label("Regeln", systemImage: "wand.and.stars") }
-                        Button { route = .taxParams } label: { Label("Steuerparameter", systemImage: "percent") }
+                // Geteiltes Fahrzeug: Stammdaten gehören zum Fahrzeugbuch des Eigentümers
+                if store.hasMasterData {
+                    Menu {
+                        Section("Stammdaten") {
+                            Button { route = .places } label: { Label("Orte", systemImage: "mappin.and.ellipse") }
+                            Button { route = .customers } label: { Label("Kunden", systemImage: "person.2") }
+                            Button { route = .rules } label: { Label("Regeln", systemImage: "wand.and.stars") }
+                            Button { route = .taxParams } label: { Label("Steuerparameter", systemImage: "percent") }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+                    .accessibilityLabel("Stammdaten des Fahrtenbuchs")
                 }
-                .accessibilityLabel("Stammdaten des Fahrtenbuchs")
-                if store.canWrite {
+                if store.canWriteVehicle(vehicle.id) {
                     Button { form = EditTarget(value: nil) } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Fahrt manuell erfassen")
                 }
@@ -172,6 +177,9 @@ struct TripsListView: View {
         }
         .sheet(item: $route) { r in
             ModalNavigation { routeView(r) }
+        }
+        .sheet(item: $foreignTrip) { t in
+            ModalNavigation { ForeignTripView(trip: t) }
         }
         .sheet(isPresented: $showSetup, onDismiss: {
             if startAfterSetup {
@@ -224,9 +232,13 @@ struct TripsListView: View {
             logbookRow("Lücken", icon: "point.topleft.down.to.point.bottomright.curvepath",
                        detail: gapCount == 0 ? "Keine" : (gapCount == 1 ? "1 Lücke" : "\(gapCount) Lücken"),
                        highlight: gapCount > 0) { route = .gaps }
-            logbookRow("Monatsabschluss", icon: "lock.doc", detail: closeDetail,
-                       highlight: !previousClosed && store.canWrite) { route = .close }
-            logbookRow("Berichte & Export", icon: "chart.bar.doc.horizontal", detail: "PDF, CSV, Jahresbericht",
+            // Geteiltes Fahrzeug: Monatsabschluss und Jahresbericht nur im Fahrzeugbuch des Eigentümers
+            if !store.isVehicleScoped {
+                logbookRow("Monatsabschluss", icon: "lock.doc", detail: closeDetail,
+                           highlight: !previousClosed && store.canWrite) { route = .close }
+            }
+            logbookRow("Berichte & Export", icon: "chart.bar.doc.horizontal",
+                       detail: store.isVehicleScoped ? "PDF, CSV" : "PDF, CSV, Jahresbericht",
                        highlight: false) { route = .reports }
         } header: {
             Text("Fahrtenbuch")
@@ -364,16 +376,24 @@ struct TripsListView: View {
 
     private func tripRow(_ t: Trip) -> some View {
         let closed = store.isMonthClosed(vehicleId: t.vehicleId, month: t.monthKey)
-        let quick = store.canWrite && !t.isLocked && !closed
-        let hint: String = (t.isLocked || !store.canWrite) ? "Ansehen" : "Bearbeiten"
-        return Button { form = EditTarget(value: t) } label: {
-            TripRow(trip: t, route: store.routeLabel(t), customer: store.customerLabel(t),
-                    pending: store.isPending(t.id), author: Authorship.foreign(t.createdBy, settings: settings))
+        // Geteiltes Fahrzeug: Fahrten anderer Personen nur ansehen (maskiert)
+        let foreign = store.isForeign(t)
+        let editable = store.canEdit(t)
+        let quick = editable && !t.isLocked && !closed
+        let hint: String = foreign ? VehicleScope.foreignTripNote
+            : ((t.isLocked || !store.canWrite) ? "Ansehen" : "Bearbeiten")
+        return Button {
+            if foreign { foreignTrip = t } else { form = EditTarget(value: t) }
+        } label: {
+            TripRow(trip: t, route: store.routeLabel(t), customer: foreign ? nil : store.customerLabel(t),
+                    pending: store.isPending(t.id),
+                    author: foreign ? nil : Authorship.foreign(t.createdBy, settings: settings),
+                    foreign: foreign)
         }
         .buttonStyle(.plain)
         .accessibilityHint(hint)
         .swipeActions(edge: .trailing) {
-            if store.canWrite {
+            if editable {
                 Button("Stornieren", role: .destructive) { toDelete = t }
             }
         }
@@ -409,7 +429,8 @@ struct TripsListView: View {
 
     private func requestStart() {
         guard !AppMode.isDemo else { return }
-        if !setupSeen || (coordinator.needsHomePlace && !homeDeclined) {
+        // Geteiltes Fahrzeug: kein Wohnort im fremden Fahrzeugbuch (Start/Ziel nur als Gemeinde)
+        if !setupSeen || (coordinator.needsHomePlace && !homeDeclined && store.hasMasterData) {
             showSetup = true
         } else {
             beginRecording()
@@ -477,7 +498,12 @@ struct TripRecordingSection: View {
             }
         } footer: {
             if let err = coordinator.lastError {
-                Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warningText)
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warningText)
+                    if coordinator.lastErrorOpensSettings {
+                        OpenSystemSettingsButton()   // U2: direkt zu Einstellungen › odovio
+                    }
+                }
             }
         }
     }
@@ -487,31 +513,18 @@ struct TripRecordingSection: View {
         if coordinator.isRecording {
             let here = coordinator.recordingVehicleId == nil || coordinator.recordingVehicleId == vehicle.id
             let title: String = here ? "Aufzeichnung läuft" : "Aufzeichnung läuft (anderes Fahrzeug)"
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    recordingInfo(title)
-                    Spacer()
-                    stopButton
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    recordingInfo(title)
-                    stopButton
-                }
+            VStack(alignment: .leading, spacing: 12) {
+                recordingInfo(title)
+                stopButton
             }
             .foregroundStyle(.white)
             .listRowBackground(Color(red: 0.70, green: 0.11, blue: 0.10))
             .accessibilityElement(children: .contain)
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    startButton
-                    Spacer()
-                    privateToggle
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    startButton
-                    privateToggle
-                }
+            // Fester Aufbau (kein ViewThatFits/fixedSize: das liess die Beschriftung verschwinden)
+            VStack(alignment: .leading, spacing: 12) {
+                startButton
+                privateToggle
             }
         }
     }
@@ -533,9 +546,16 @@ struct TripRecordingSection: View {
         Button {
             stop()
         } label: {
-            Label("Stopp", systemImage: "stop.fill").font(.headline)
+            HStack(spacing: 8) {
+                Image(systemName: "stop.fill")
+                Text("Fahrt beenden").lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .tint(.white)
         .foregroundStyle(Color(red: 0.70, green: 0.11, blue: 0.10))
         .accessibilityLabel("Fahrt beenden")
@@ -545,9 +565,18 @@ struct TripRecordingSection: View {
         Button {
             onStart()
         } label: {
-            Label("Fahrt starten", systemImage: "play.fill").font(.headline)
+            // Symbol + Text explizit (kein Label: in Listenzeilen kann der Titel wegfallen)
+            HStack(spacing: 8) {
+                Image(systemName: "play.fill")
+                Text("Fahrt starten").lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        // sehr grosse Schrift begrenzen (bleibt einzeilig und bedienbar)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .disabled(AppMode.isDemo)
     }
 
@@ -555,7 +584,7 @@ struct TripRecordingSection: View {
         Toggle(isOn: $startPrivate) {
             Label("Privatmodus", systemImage: "eye.slash")
         }
-        .fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel("Privatmodus für die nächste Fahrt")
         .accessibilityHint("Speichert nur Zeit und Kilometer, keine Orte")
     }
@@ -639,6 +668,8 @@ struct TripRow: View {
     var pending = false
     /// „von Anna“, wenn eine andere Person die Fahrt erfasst hat (Servermodus)
     var author: String?
+    /// Fahrt einer anderen Person beim geteilten Fahrzeug (maskiert: nur Zeit und km)
+    var foreign = false
 
     private var timeText: String {
         guard let start = trip.startDate else { return "–" }
@@ -677,7 +708,7 @@ struct TripRow: View {
     }
 
     private var suggestionText: String? {
-        guard trip.needsReview, let s = trip.suggestionCategory else { return nil }
+        guard !foreign, trip.needsReview, let s = trip.suggestionCategory else { return nil }
         var parts = ["Vorschlag: \(TripCategory.of(s).uiLabel)"]
         if let p = trip.suggestionPurpose?.nilIfEmpty { parts.append("«\(p)»") }
         parts.append(Trip.suggestionSourceLabel(trip.suggestionSource))
@@ -685,6 +716,7 @@ struct TripRow: View {
     }
 
     private var detailText: String {
+        if foreign { return VehicleScope.foreignTripNote }
         var parts = [trip.categoryValue.uiLabel]
         if let p = trip.purpose?.nilIfEmpty { parts.append(p) }
         if let customer, !customer.isEmpty { parts.append(customer) }
@@ -695,10 +727,11 @@ struct TripRow: View {
     private var missingPurpose: Bool {
         let c = trip.categoryValue
         // Server verlangt für Geschäfts-/Aussendienstfahrten einen Zweck (Kunde allein genügt nicht)
-        return (c == .business || c == .field) && trip.purpose?.nilIfEmpty == nil && !trip.isMaskedPrivate
+        return !foreign && (c == .business || c == .field) && trip.purpose?.nilIfEmpty == nil && !trip.isMaskedPrivate
     }
 
     private var spokenText: String {
+        if foreign { return [timeText, route, kmText, VehicleScope.foreignTripNote].joined(separator: ", ") }
         var parts = [timeText, route, kmText, trip.categoryValue.uiLabel, statusText]
         if let p = trip.purpose?.nilIfEmpty { parts.append("Zweck \(p)") }
         if let customer { parts.append("Kunde \(customer)") }
@@ -715,10 +748,10 @@ struct TripRow: View {
         let cat = trip.categoryValue
         HStack(alignment: .top, spacing: 10) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(cat.color)
+                .fill(foreign ? Color.secondary.opacity(0.4) : cat.color)
                 .frame(width: 4)
-            Image(systemName: cat.systemImage)
-                .foregroundStyle(cat.textColor)
+            Image(systemName: foreign ? "person.fill" : cat.systemImage)
+                .foregroundStyle(foreign ? Color.neutralText : cat.textColor)
                 .frame(minWidth: 22)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -826,6 +859,8 @@ struct TripFormView: View {
     @State private var prefilledKmEnd = ""
     @State private var initial = ""
     @State private var askDiscard = false
+    /// Vorschlag aus der Rückwärtskette (späterer abgelesener Stand, `KmChain`)
+    @State private var backward: KmChain.Proposal?
 
     /// Kategorie vorbelegen (z. B. nach Wischen „Geschäftlich“, wenn der Zweck fehlt)
     let presetCategory: TripCategory?
@@ -845,7 +880,9 @@ struct TripFormView: View {
 
     private var isNew: Bool { stored == nil }
     private var locked: Bool { stored?.isLocked ?? false }
-    private var editable: Bool { store.canWrite && !locked }
+    /// Fahrt einer anderen Person beim geteilten Fahrzeug (weder änderbar noch stornierbar)
+    private var foreign: Bool { stored.map { store.isForeign($0) } ?? false }
+    private var editable: Bool { store.canWrite && !locked && !foreign }
     private var monthKey: String { TripMonth.key(startDate) }
     private var monthClosed: Bool { store.isMonthClosed(vehicleId: vehicle.id, month: monthKey) }
     /// Änderung/Neuerfassung in einem abgeschlossenen Monat → Korrekturbegründung (≥ 10 Zeichen)
@@ -988,6 +1025,9 @@ struct TripFormView: View {
                     UnitField("Kilometerstand Beginn", text: $kmStart, unit: "km", keyboard: .numberPad)
                     UnitField("Kilometerstand Ende", text: $kmEnd, unit: "km", keyboard: .numberPad)
                     LabeledContent("Distanz", value: distanceText)
+                    if let p = backward, editable {
+                        backwardRow(p)
+                    }
                     if kmEstimated && editable {
                         if stillEstimated {
                             Button {
@@ -1098,13 +1138,18 @@ struct TripFormView: View {
                                   + "und neue Fahrt mit Begründung.", systemImage: "lock.fill")
                                 .foregroundStyle(.secondary)
                         }
+                    } else if foreign {
+                        Section {
+                            Label("Fahrt einer anderen Person – nur ansehen", systemImage: "person")
+                                .foregroundStyle(.secondary)
+                        }
                     } else if !store.canWrite {
                         Section { Label("Nur Lesezugriff", systemImage: "eye").foregroundStyle(.secondary) }
                     }
                 }
 
                 if let t = stored {
-                    if store.canWrite {
+                    if store.canWrite && !foreign {
                         Section {
                             if canSplit {
                                 Button {
@@ -1125,6 +1170,7 @@ struct TripFormView: View {
                 }
             }
             .navigationTitle(titleText)
+            .keyboardDoneToolbar()   // Zahlentastatur ohne Eingabetaste (U7)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1163,6 +1209,40 @@ struct TripFormView: View {
                 dismiss()
             }
         }
+    }
+
+    /// Vorschlag rückwärts aus einem späteren abgelesenen Stand (Herkunft, Konflikt, Übernehmen).
+    @ViewBuilder
+    private func backwardRow(_ p: KmChain.Proposal) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Rückwärts: \(KmChainText.range(p))", systemImage: "arrow.uturn.backward")
+                .font(.subheadline.weight(.semibold))
+            Text(KmChainText.source(p.anchor))
+                .font(.footnote)
+                .foregroundStyle(Color.neutralText)
+            if let conflict = KmChainText.conflict(p) {
+                Label(conflict, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warningText)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        if kmStartValue != p.kmStart || kmEndValue != p.kmEnd {
+            Button {
+                applyBackward(p)
+            } label: {
+                Label("Rückwärtskette übernehmen", systemImage: "arrow.uturn.backward.circle")
+            }
+        }
+    }
+
+    /// Werte der Rückwärtskette eintragen – weiterhin als Schätzung (bis «Tacho abgelesen» oder eigene Eingabe).
+    private func applyBackward(_ p: KmChain.Proposal) {
+        kmStart = String(p.kmStart)
+        kmEnd = String(p.kmEnd)
+        prefilledKmStart = kmStart
+        prefilledKmEnd = kmEnd
+        kmEstimated = true
     }
 
     private func suggestionSection(_ t: Trip) -> some View {
@@ -1213,6 +1293,12 @@ struct TripFormView: View {
         kmEstimated = t.kmEstimated
         prefilledKmStart = kmStart
         prefilledKmEnd = kmEnd
+        // Rückwärtskette: ohne Konflikt vorbelegen (weiterhin geschätzt), mit Konflikt nur anzeigen
+        if t.kmEstimated, editable, let p = store.kmBackwardProposals(for: vehicle.id)[t.id],
+           p.differs(kmStart: t.kmStart, kmEnd: t.kmEnd) || p.hasConflict {
+            backward = p
+            if !p.hasConflict { applyBackward(p) }
+        }
         startPlaceId = t.startPlaceId
         startLabel = t.startLabel ?? ""
         endPlaceId = t.endPlaceId
@@ -1267,6 +1353,8 @@ struct TripFormView: View {
         }
         t.note = note.nilIfEmpty
         if isNew && t.driverName == nil { t.driverName = settings.auth.userName }
+        // Eigene Fahrt (geteiltes Fahrzeug: bleibt bis zum Abgleich als eigene erkennbar; Server setzt sie ebenfalls)
+        if isNew && t.driverSub == nil && !store.isLocal { t.driverSub = store.ownSub }
         if let old = stored {
             var compare = t
             compare.version = old.version
@@ -1420,6 +1508,7 @@ struct TripSplitView: View {
                 }
             }
             .navigationTitle("Fahrt aufteilen")
+            .keyboardDoneToolbar()   // Zahlentastatur ohne Eingabetaste (U7)
             .formToolbar(canSave: store.canWrite && errors.isEmpty, save: save)
             .onAppear(perform: prefill)
         }

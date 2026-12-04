@@ -36,7 +36,7 @@ final class TenantStore {
     /// Materialstamm (mandantenweit)
     private(set) var articles: [String: MaterialArticle] = [:]
     /// Fahrtenbuch
-    private(set) var trips: [String: Trip] = [:] { didSet { tripCache.invalidate() } }
+    private(set) var trips: [String: Trip] = [:] { didSet { tripCache.invalidate(); statsCache.removeAll() } }
     private(set) var places: [String: Place] = [:]
     private(set) var customers: [String: Customer] = [:]
     private(set) var rules: [String: PurposeRule] = [:]
@@ -80,6 +80,10 @@ final class TenantStore {
     @ObservationIgnored private var tripCache = TripCache()
     @ObservationIgnored private var statsCache: [Vehicle: VehicleStats] = [:]
     @ObservationIgnored private var statsDay: Date?
+    /// Nächster Abgleich holt alles ab 0 (geänderter Fahrzeug-Scope einer Freigabe)
+    @ObservationIgnored private var fullPullRequested = false
+    /// `sub` des angemeldeten Benutzers beim Öffnen (eigene Fahrten im Fahrzeug-Scope)
+    @ObservationIgnored let ownSub: String?
 
     /// Server: Op-Begründung mindestens 10, höchstens 300 Zeichen
     static let minReasonLength = 10
@@ -92,6 +96,31 @@ final class TenantStore {
     static let persistDelay: UInt64 = 300_000_000
 
     var canWrite: Bool { tenant.canWrite }
+
+    // MARK: Fahrzeug-Scope (geteilte Fahrzeuge, docs/FAHRZEUG-TEILEN.md)
+
+    /// Nur freigegebene Fahrzeuge eines fremden Fahrzeugbuchs (keine Mitgliedschaft)
+    var isVehicleScoped: Bool { tenant.isVehicleScoped }
+    /// Fahrzeuge anlegen, ändern, stornieren (nicht im Fahrzeug-Scope)
+    var canEditVehicles: Bool { canWrite && !isVehicleScoped }
+    /// Stammdaten (Orte, Kunden, Regeln, Materialstamm, Steuerparameter) – im Fahrzeug-Scope nicht vorhanden
+    var hasMasterData: Bool { !isVehicleScoped }
+
+    /// Fahrt einer anderen Person im Fahrzeug-Scope: vom Server maskiert, weder änderbar noch stornierbar.
+    func isForeign(_ t: Trip) -> Bool {
+        VehicleScope.isForeignTrip(driverSub: t.driverSub, mySub: ownSub, scoped: isVehicleScoped)
+    }
+
+    /// Schreibrecht für ein Fahrzeug (Fahrzeug-Scope mit gemischten Rollen: Lese-Fahrzeuge gesperrt).
+    func canWriteVehicle(_ vehicleId: String) -> Bool {
+        canWrite && !(tenant.readOnlyVehicles?.contains(vehicleId) ?? false)
+    }
+
+    /// Fahrt ändern/stornieren erlaubt (Rolle; im Fahrzeug-Scope nur eigene Fahrten).
+    func canEdit(_ t: Trip) -> Bool { canWriteVehicle(t.vehicleId) && !isForeign(t) }
+
+    /// Nächster Abgleich vollständig (ab Cursor 0), z. B. nach einer geänderten Freigabe.
+    func requestFullPull() { fullPullRequested = true }
 
     /// Lokalmodus (ohne Server)
     var isLocal: Bool { mode == .local }
@@ -107,6 +136,7 @@ final class TenantStore {
         self.tenant = tenant
         self.mode = mode
         self.apiProvider = api
+        self.ownSub = mode == .local ? nil : UserDefaults.standard.string(forKey: "dataOwnerSub")
         let dir = directory ?? (mode == .local ? Self.localDirectory() : Self.directory())
         self.fileURL = dir.appending(path: "\(tenant.slug).json")
         let gate: StorageGate = mode == .local ? .local : .shared
@@ -197,7 +227,7 @@ final class TenantStore {
         guard let data = try? await apiProvider().download("api/t/\(tenant.slug)/attachments/\(a.id)/blob"),
               !data.isEmpty else { return nil }
         guard AttachmentFiles.sha256(data) == a.sha256.lowercased() else {
-            notices.append("Beleg „\(a.kindLabel)“ wurde nicht angezeigt: Die Prüfsumme der heruntergeladenen Datei "
+            notices.append("Beleg «\(a.kindLabel)» wurde nicht angezeigt: Die Prüfsumme der heruntergeladenen Datei "
                            + "stimmt nicht mit dem Beleg überein (Datei beschädigt oder verändert).")
             return nil
         }
@@ -303,7 +333,8 @@ final class TenantStore {
     func reviewTrips(for vehicleId: String) -> [Trip] {
         _ = trips
         if let cached = tripCache.review[vehicleId] { return cached }
-        let list = chain(for: vehicleId).filter(\.needsReview)
+        // Fremde Fahrten (Fahrzeug-Scope) bestätigt nur ihr Fahrer
+        let list = chain(for: vehicleId).filter { $0.needsReview && !isForeign($0) }
         tripCache.review[vehicleId] = list
         return list
     }
@@ -337,6 +368,47 @@ final class TenantStore {
         }
         tripCache.gaps[key] = result
         return result
+    }
+
+    /// Rückwärtskette (TestFlight 0.3.2, `KmChain`): Vorschläge für offene Fahrten mit geschätzten km aus einem
+    /// späteren abgelesenen Stand (Fahrt, km-Stand, Tankvorgang). Nur eigene, offene, geschätzte Fahrten in nicht
+    /// abgeschlossenen Monaten mit Schreibrecht erhalten Vorschläge; alle anderen bleiben unverändert (fremde
+    /// Fahrten eines geteilten Fahrzeugs dienen höchstens als Anker). Es wird nichts gespeichert.
+    /// - Parameter enteredEnd: in der Bestätigung eingegebener Stand Ende einer Fahrt (noch nicht gespeichert);
+    ///   gilt als abgelesen am Ende dieser Fahrt.
+    func kmBackwardProposals(for vehicleId: String,
+                             enteredEnd: (tripId: String, km: Int)? = nil) -> [String: KmChain.Proposal] {
+        let list = chain(for: vehicleId)
+        guard canWriteVehicle(vehicleId), list.contains(where: { $0.kmEstimated && $0.needsReview }) else {
+            return [:]
+        }
+        let calendar = Calendar.current
+        func dayReading(_ date: Date, _ km: Int, _ kind: KmChain.Reading.Kind) -> KmChain.Reading {
+            let day = calendar.startOfDay(for: date)
+            let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            return KmChain.Reading(from: day, to: next, km: km, kind: kind)
+        }
+        var readings: [KmChain.Reading] = odometer.values
+            .filter { $0.vehicleId == vehicleId && !$0.deleted }
+            .map { dayReading($0.date, $0.km, .odometer) }
+        readings += fuel.values
+            .filter { $0.vehicleId == vehicleId && !$0.deleted }
+            .map { dayReading($0.date, $0.km, .fuel) }
+        if let entered = enteredEnd, let t = trips[entered.tripId], let at = t.endDate ?? t.startDate {
+            readings.append(KmChain.Reading(from: at, to: at, km: entered.km, kind: .entered))
+        }
+        let legs: [KmChain.Leg] = list.compactMap { t -> KmChain.Leg? in
+            guard let start = t.startDate else { return nil }
+            // Reihenfolge: günstige Prüfungen zuerst (Monatsabschluss nur für offene, geschätzte Fahrten)
+            let editable = t.kmEstimated && t.needsReview && !t.isLocked && canEdit(t)
+                && !isMonthClosed(vehicleId: t.vehicleId, month: t.monthKey)
+            // Unter der Mindestdistanz (GPS lückenhaft, «km prüfen») gilt die Distanz als unbekannt
+            let measured = t.distanceRoute ?? t.distanceGps
+            let distance = measured.flatMap { $0 >= TripKeepRule.minDistanceKm ? $0 : nil }
+            return KmChain.Leg(id: t.id, start: start, end: t.endDate ?? start, kmStart: t.kmStart, kmEnd: t.kmEnd,
+                               estimated: t.kmEstimated, editable: editable, distanceKm: distance)
+        }
+        return KmChain.backward(legs: legs, readings: readings)
     }
 
     /// Tachostand abfragen: die letzte Fahrt des Fahrzeugs hat nur geschätzte km (GPS) und seither
@@ -474,18 +546,23 @@ final class TenantStore {
         reason?.nilIfEmpty.map { String($0.prefix(maxReasonLength)) }
     }
 
-    /// Zuletzt gewähltes Fahrzeug je Mandant (für Start/Automatik); sonst erstes Fahrzeug.
+    /// Standardfahrzeug je Mandant für die Anzeige (Quick Actions, Vorbelegung); ohne Wahl das erste Fahrzeug.
+    /// Automatik/Siri/CarPlay verwenden `explicitDefaultVehicleId` (Q3: nie stillschweigend das erste).
     var defaultVehicleId: String? {
         get {
-            if let id = UserDefaults.standard.string(forKey: defaultVehicleKey),
-               let v = vehicles[id], !v.deleted {
-                return id
-            }
-            return vehicleList.first?.id
+            explicitDefaultVehicleId ?? vehicleList.first?.id
         }
         set {
             UserDefaults.standard.set(newValue, forKey: defaultVehicleKey)
         }
+    }
+
+    /// Ausdrücklich gewähltes Standardfahrzeug (Einstellungen › Fahrtenbuch bzw. zuletzt gestartete Fahrt);
+    /// `nil`, wenn keines gewählt oder es storniert ist.
+    var explicitDefaultVehicleId: String? {
+        guard let id = UserDefaults.standard.string(forKey: defaultVehicleKey),
+              let v = vehicles[id], !v.deleted else { return nil }
+        return id
     }
 
     private var defaultVehicleKey: String { "defaultVehicle-\(tenant.slug)" }
@@ -553,10 +630,10 @@ final class TenantStore {
     }
 
     /// Statistik je Fahrzeug, gecacht (invalidiert bei Änderungen an Fahrzeugen, km-Ständen, Tankungen,
-    /// Wartungen, Material sowie beim Tageswechsel).
+    /// Wartungen, Material, Fahrten sowie beim Tageswechsel).
     func stats(for v: Vehicle) -> VehicleStats {
         // Zugriffe registrieren, damit Ansichten auch bei Cache-Treffern aktualisiert werden
-        _ = (vehicles.count, odometer.count, fuel.count, maintenance.count, materials.count)
+        _ = (vehicles.count, odometer.count, fuel.count, maintenance.count, materials.count, trips.count)
         let today = Calendar.current.startOfDay(for: Date())
         if statsDay != today {
             statsCache.removeAll()
@@ -567,7 +644,7 @@ final class TenantStore {
         let ids = Set(list.map(\.id))
         let mats = materials.values.filter { !$0.deleted && ids.contains($0.maintenanceId) }
         let s = StatsCalculator.stats(vehicle: v, odometer: odometer(for: v.id), fuel: fuel(for: v.id),
-                                      maintenance: list, materials: mats)
+                                      maintenance: list, materials: mats, trips: chain(for: v.id))
         statsCache[v] = s
         return s
     }
@@ -1066,7 +1143,7 @@ final class TenantStore {
         switch entity {
         case FuelEntry.entityName: if let f = fuel[id] { return "\(base) \(day(f.date))" }
         case OdometerReading.entityName: if let o = odometer[id] { return "\(base) \(day(o.date))" }
-        case Maintenance.entityName: if let m = maintenance[id] { return "\(base) „\(m.title)“ \(day(m.date))" }
+        case Maintenance.entityName: if let m = maintenance[id] { return "\(base) «\(m.title)» \(day(m.date))" }
         case Trip.entityName:
             if let t = trips[id] {
                 let when = t.startDate.map(day) ?? String(t.startAt.prefix(10))
@@ -1113,7 +1190,8 @@ final class TenantStore {
             rerunRequested = false
             do {
                 let needsFullPull = try await push()
-                try await pull(full: needsFullPull)
+                try await pull(full: needsFullPull || fullPullRequested)
+                fullPullRequested = false
                 await uploadPendingBlobs()
                 syncError = nil
                 lastSync = Date()
@@ -1689,7 +1767,7 @@ final class TenantStore {
             let backup = quarantineFile()
             cursor = 0
             storeLoadIssue = "Die lokale Datei konnte nicht gelesen werden"
-                + (backup.map { " und wurde als „\($0)“ gesichert" } ?? "")
+                + (backup.map { " und wurde als «\($0)» gesichert" } ?? "")
                 + (isLocal ? ". Die Daten werden aus dem lokalen Journal wiederhergestellt."
                    : ". Die Daten werden neu vom Server geladen; nicht synchronisierte Änderungen sind in der Sicherung enthalten.")
         }
@@ -1755,7 +1833,7 @@ final class TenantStore {
             let backup = quarantineFile()
             cursor = 0
             storeLoadIssue = "Die lokale Datei konnte nicht gelesen werden"
-                + (backup.map { " und wurde als „\($0)“ gesichert" } ?? "") + "."
+                + (backup.map { " und wurde als «\($0)» gesichert" } ?? "") + "."
         }
         // Während der Sperre erfasste Änderungen übernehmen
         for op in memory.outbox where !outbox.contains(where: { $0.opId == op.opId }) {
@@ -1799,9 +1877,13 @@ final class TenantStore {
         observers.add(center.addObserver(forName: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"),
                                          object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.persistBlocked else { return }
-                self.reloadIfBlocked()
-                Task { await self.sync() }
+                guard let self else { return }
+                if self.persistBlocked || self.localJournal?.isBlocked == true {
+                    self.reloadIfBlocked()
+                    Task { await self.sync() }
+                }
+                // Entsperrt: während der Sperre zurückgestellte Journal-Zeilen sofort anhängen (Q8)
+                self.localJournal?.flush()
             }
         })
     }
@@ -2016,6 +2098,15 @@ enum StoreFiles {
         queue.sync {
             StorageGate.shared.bump()
             try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// Mandantendatei eines Fahrzeugbuchs entfernen (entzogene Freigabe), nach bereits eingereihten Schreibvorgängen.
+    static func removeTenantFile(slug: String) {
+        guard !slug.isEmpty, !slug.contains("/"), slug != "." && slug != ".." else { return }
+        let url = defaultDirectory.appending(path: "\(slug).json")
+        queue.async {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

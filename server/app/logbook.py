@@ -1,7 +1,8 @@
 """Fahrtenbuch-Exporte: PDF (A4 quer), CSV (Excel CH) und Jahresbericht-PDF.
 
 Privatsphäre: Fahrten im Privatmodus zeigen Start/Ziel/Zweck nur als „privat“. Mit `mask_private`
-(Leserolle, z. B. Treuhand) gilt das für alle Privatfahrten (Konzept US6).
+(Leserolle, z. B. Treuhand) gilt das für alle Privatfahrten (Konzept US6). Mit `own_sub` (Fahrzeug-Scope einer
+Fahrzeugfreigabe) zeigen fremde Fahrten nur Fahrer, Zeit und km-Stände (privacy.hides_trip).
 
 Abgeschlossene Monate: Start-/Zielbezeichnung und Kundenname wurden beim Abschluss in die Fahrt
 geschrieben (eingefroren) – spätere Umbenennungen von Orten/Kunden ändern den Bericht nicht.
@@ -20,7 +21,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, privacy, timeutil
 from .report import (
     ACTIONS,
     BOLD,
@@ -73,8 +74,13 @@ class Lookup:
         return f"{c.name} ({c.ref})" if c.ref else c.name
 
 
-def masked(t: models.Trip, mask_private: bool) -> bool:
-    return t.private_mode or (mask_private and t.category == "private")
+def masked(t: models.Trip, mask_private: bool, own_sub: str | None = None) -> bool:
+    return privacy.hides_trip(t.category, t.private_mode, t.driver_sub, mask_private=mask_private, own_sub=own_sub)
+
+
+def _hidden(t: models.Trip) -> str:
+    """Ersatztext für ausgeblendete Angaben: „privat“ bei Privatfahrten, sonst (fremde Fahrt) „–“."""
+    return PRIVATE if t.category == "private" or t.private_mode else "–"
 
 
 def _local(ts: str | None) -> dt.datetime | None:
@@ -88,14 +94,14 @@ def _time_range(t: models.Trip) -> str:
     return f"{s:%H:%M}–{e:%H:%M}" if e.date() == s.date() else f"{s:%H:%M}–{e:%d.%m. %H:%M}"
 
 
-def _route(t: models.Trip, lk: Lookup, mask: bool) -> tuple[str, str]:
-    if masked(t, mask):
-        return PRIVATE, PRIVATE
+def _route(t: models.Trip, lk: Lookup, mask: bool, own_sub: str | None = None) -> tuple[str, str]:
+    if masked(t, mask, own_sub):
+        return _hidden(t), _hidden(t)
     return lk.place(t.start_label, t.start_place_id), lk.place(t.end_label, t.end_place_id)
 
 
-def _purpose(t: models.Trip, lk: Lookup, mask: bool) -> str:
-    if masked(t, mask):
+def _purpose(t: models.Trip, lk: Lookup, mask: bool, own_sub: str | None = None) -> str:
+    if masked(t, mask, own_sub):
         return PRIVATE if t.category == "private" or t.private_mode else ""
     parts = [x for x in (t.purpose, lk.customer(t.customer_id, t.customer_name)) if x]
     return " · ".join(parts)
@@ -113,16 +119,17 @@ def _vehicle_head(tenant: models.Tenant, v: models.Vehicle) -> str:
     own = OWNERSHIP_NAMES[v.ownership or "private"]
     method = METHOD_NAMES[v.private_use_method or "flat"] if (v.ownership == "business") else "–"
     car = " ".join(x for x in [v.make, v.model] if x)
-    return (f"{car + '  ·  ' if car else ''}Kennzeichen: {v.plate or '–'}  ·  Mandant: {tenant.name}  ·  "
+    vin = f"VIN: {v.vin}  ·  " if v.vin else ""
+    return (f"{car + '  ·  ' if car else ''}Kennzeichen: {v.plate or '–'}  ·  {vin}Mandant: {tenant.name}  ·  "
             f"{own}  ·  Methode: {method}")
 
 
 def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                  user_name: str | None, mask_private: bool = False) -> bytes:
+                  user_name: str | None, mask_private: bool = False, own_sub: str | None = None) -> bytes:
     v = data.vehicle
     lk = Lookup(db, tenant.id)
     trips = trips_between(db, tenant.id, v.id, date_from, date_to)
-    created = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
+    created = timeutil.now().strftime("%d.%m.%Y %H:%M")   # APP_TIMEZONE, nicht Server-Zone (S9)
     page = landscape(A4)
 
     story = [
@@ -136,9 +143,9 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
     if trips:
         rows = []
         for t in trips:
-            start, end = _route(t, lk, mask_private)
-            purpose = _purpose(t, lk, mask_private)
-            if t.note and not masked(t, mask_private):
+            start, end = _route(t, lk, mask_private, own_sub)
+            purpose = _purpose(t, lk, mask_private, own_sub)
+            if t.note and not masked(t, mask_private, own_sub):
                 purpose = f"{purpose}\nNotiz: {t.note}" if purpose else f"Notiz: {t.note}"
             dist = trip_km(t)
             rows.append([
@@ -196,7 +203,9 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
     periods = {p.month: p for p in db.scalars(select(models.TripPeriod).where(
         models.TripPeriod.tenant_id == tenant.id, models.TripPeriod.vehicle_id == v.id,
         models.TripPeriod.deleted.is_(False)))}
-    anchors = {a.seq: a for a in db.scalars(select(models.Anchor).where(models.Anchor.tenant_id == tenant.id))}
+    seqs = {p.anchor_seq for p in periods.values() if p.status == "closed" and p.anchor_seq is not None}
+    anchors = {a.seq: a for a in db.scalars(select(models.Anchor).where(
+        models.Anchor.tenant_id == tenant.id, models.Anchor.seq.in_(seqs)))} if seqs else {}   # nur benötigte (S15)
     rows = []
     for month in _months(date_from, date_to):
         p = periods.get(month)
@@ -225,10 +234,12 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
         rows = []
         for r in revs:
             d = json.loads(r.data)
-            hide = d.get("private_mode") or (mask_private and d.get("category") == "private")
+            hide = privacy.hides_trip(d.get("category"), d.get("private_mode"), d.get("driver_sub"),
+                                      mask_private=mask_private, own_sub=own_sub)
+            label = PRIVATE if d.get("private_mode") or d.get("category") == "private" else "–"
             rows.append([r.seq, r.recorded_at[:19].replace("T", " "), r.actor_name or r.actor_sub[:8],
                          ACTIONS.get(r.action, r.action) + (" (Konflikt)" if r.conflict else ""),
-                         f"Fahrt v{r.version}", PRIVATE if hide else _describe("trip", d)])
+                         f"Fahrt v{r.version}", label if hide else _describe("trip", d)])
         story.append(_table(["Seq", "Zeitpunkt (UTC)", "Benutzer", "Aktion", "Objekt", "Stand nach Änderung"],
                             rows, [14, 34, 30, 26, 22, 141]))
     else:
@@ -275,7 +286,7 @@ CSV_CHUNK_ROWS = 500
 
 
 def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                   mask_private: bool = False):
+                   mask_private: bool = False, own_sub: str | None = None):
     """CSV (UTF-8 mit BOM, ;) blockweise als Bytes – für StreamingResponse ohne die ganze Datei im Speicher."""
     lk = Lookup(db, tenant.id)
     v = data.vehicle
@@ -283,20 +294,22 @@ def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_f
     w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
     buf.write("\ufeff")
     w.writerow(["Datum", "Start", "Ende", "km Beginn", "km Ende", "Distanz km", "Startort", "Zielort", "Kategorie",
-                "Zweck", "Kunde", "Fahrer", "Status", "Quelle", "Notiz", "Fahrzeug", "Kennzeichen", "ID"])
+                "Zweck", "Kunde", "Fahrer", "Status", "Quelle", "Notiz", "Fahrzeug", "Kennzeichen", "VIN",
+                "ID"])
     for i, t in enumerate(trips_between(db, tenant.id, v.id, date_from, date_to), 1):
-        hide = masked(t, mask_private)
-        start, end = _route(t, lk, mask_private)
+        hide = masked(t, mask_private, own_sub)
+        start, end = _route(t, lk, mask_private, own_sub)
         s, e = _local(t.start_at), _local(t.end_at)
         w.writerow([
             f"{s:%d.%m.%Y}", f"{s:%H:%M}", f"{e:%d.%m.%Y %H:%M}" if e and e.date() != s.date() else
             (f"{e:%H:%M}" if e else ""),
             "" if t.km_start is None else t.km_start, "" if t.km_end is None else t.km_end, f"{trip_km(t):.1f}",
             _cell(start), _cell(end), CATEGORY_NAMES.get(t.category, t.category),
-            PRIVATE if hide else _cell(t.purpose), "" if hide else _cell(lk.customer(t.customer_id, t.customer_name)),
+            _hidden(t) if hide else _cell(t.purpose),
+            "" if hide else _cell(lk.customer(t.customer_id, t.customer_name)),
             _cell(t.driver_name or t.driver_sub), STATUS_NAMES.get(t.status, t.status),
             SOURCE_NAMES.get(t.source, t.source), "" if hide else _cell(t.note), _cell(v.name), _cell(v.plate),
-            t.id,
+            _cell(v.vin), t.id,
         ])
         if i % CSV_CHUNK_ROWS == 0:
             yield buf.getvalue().encode("utf-8")
@@ -319,7 +332,7 @@ SCOPE_NAMES = {"tenant": "Mandant", "federal": "Bund", "default": "Default [A]"}
 def build_year_report(db: Session, tenant: models.Tenant, rep: dict, user_name: str | None) -> bytes:
     v = rep["vehicle"]
     vehicle = db.get(models.Vehicle, v["id"])
-    created = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
+    created = timeutil.now().strftime("%d.%m.%Y %H:%M")   # APP_TIMEZONE, nicht Server-Zone (S9)
     story = [
         Paragraph(_esc(f"Jahresbericht Fahrtenbuch {rep['year']} – {v['name']}"), STYLES["Title"]),
         _p(_vehicle_head(tenant, vehicle), STYLES["Normal"]),

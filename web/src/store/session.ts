@@ -1,7 +1,9 @@
-// Angemeldeter Benutzer (/api/me) und gewähltes Fahrzeugbuch.
+// Angemeldeter Benutzer (/api/me) und gewähltes Fahrzeugbuch. Ein Fahrzeugbuch ist entweder eine Mitgliedschaft
+// (voller Zugriff je Rolle) oder – ohne Mitgliedschaft – der Fahrzeug-Scope geteilter Fahrzeuge (nur diese Fahrzeuge,
+// Rolle je Freigabe, keine Mandantenbereiche; docs/FAHRZEUG-TEILEN.md).
 import { computed, reactive } from 'vue'
 import { endpoints } from '../api/endpoints'
-import type { Me, Role, TenantInfo } from '../api/types'
+import type { Me, Role, SharedVehicle, TenantInfo } from '../api/types'
 import { isRole } from '../lib/roles'
 import { userMessage } from '../lib/security'
 
@@ -40,7 +42,32 @@ export const tenants = computed<TenantInfo[]>(() =>
 
 export const currentTenant = computed<TenantInfo | null>(() => tenants.value.find((t) => t.slug === session.tenant) ?? null)
 
-export const role = computed<Role | null>(() => currentTenant.value?.role ?? null)
+/** Geteilte Fahrzeuge fremder Fahrzeugbücher (wo ich Mitglied bin, gilt die Mitgliedschaft). */
+export const sharedVehicles = computed<SharedVehicle[]>(() =>
+  (session.me?.shared_vehicles ?? []).filter((s) => (s.role === 'write' || s.role === 'read') && !tenants.value.some((t) => t.slug === s.tenant)),
+)
+
+/** Fahrzeug-Scope: geteilte Fahrzeuge des gewählten Fahrzeugbuchs (null = Mitgliedschaft oder keine Wahl). */
+export const scopeVehicles = computed<SharedVehicle[] | null>(() => {
+  if (currentTenant.value || !session.tenant) return null
+  const list = sharedVehicles.value.filter((s) => s.tenant === session.tenant)
+  return list.length ? list : null
+})
+export const scoped = computed(() => scopeVehicles.value !== null)
+
+/** Anzeigename des gewählten Fahrzeugbuchs (statt Kürzel/Slug). */
+export const tenantName = computed(() => currentTenant.value?.name || scopeVehicles.value?.[0]?.tenant_name || session.tenant || '')
+/** Rolle im Fahrzeugbuch; im Fahrzeug-Scope die höchste Freigabe-Rolle (je Fahrzeug: vehicleRole). */
+export const role = computed<Role | null>(() => currentTenant.value?.role ?? (scopeVehicles.value?.some((s) => s.role === 'write') ? 'write' : scopeVehicles.value ? 'read' : null))
+
+/** Rolle für ein Fahrzeug: Mitgliedsrolle bzw. Rolle der Freigabe dieses Fahrzeugs. */
+export function vehicleRole(vid: string): Role | null {
+  const scope = scopeVehicles.value
+  return scope ? (scope.find((s) => s.vehicle_id === vid)?.role ?? null) : role.value
+}
+
+/** Wählbare Fahrzeugbücher: Mitgliedschaften und Fahrzeugbücher mit geteilten Fahrzeugen. */
+const choices = () => [...new Set([...tenants.value.map((t) => t.slug), ...sharedVehicles.value.map((s) => s.tenant)])]
 
 export const displayName = computed(() => session.me?.display_name || session.me?.name || 'Unbekannt')
 
@@ -70,17 +97,30 @@ export async function loadMe(force = false): Promise<Me> {
 
 /** Vorauswahl: gespeichertes Fahrzeugbuch, sonst das einzige. */
 export function pickDefaultTenant(): void {
-  const list = tenants.value
-  if (session.tenant && list.some((t) => t.slug === session.tenant)) return
+  const list = choices()
+  if (session.tenant && list.includes(session.tenant)) return
   const pref = readPref()
-  if (pref && list.some((t) => t.slug === pref)) session.tenant = pref
-  else if (list.length === 1) session.tenant = list[0]!.slug
+  if (pref && list.includes(pref)) session.tenant = pref
+  else if (list.length === 1) session.tenant = list[0]!
   else session.tenant = null
 }
 
 export function selectTenant(slug: string | null): boolean {
-  if (slug !== null && !tenants.value.some((t) => t.slug === slug)) return false
+  if (slug !== null && !choices().includes(slug)) return false
   session.tenant = slug
   writePref(slug)
   return true
+}
+
+/**
+ * Eigene Freigabe aufgeben bzw. nach Entzug/Annahme: Konto neu laden. Liefert das Ziel (nächstes geteiltes Fahrzeug
+ * desselben Fahrzeugbuchs, sonst Start).
+ */
+export async function leaveShare(tenant: string, vid: string): Promise<string> {
+  await endpoints.leaveShare(tenant, vid)
+  await loadMe(true)
+  // loadMe wählt neu, falls das Fahrzeugbuch nicht mehr wählbar ist (einziges übriges oder keines)
+  const next = session.tenant === tenant ? scopeVehicles.value?.[0] : null
+  if (next) return `/fahrzeuge/${next.vehicle_id}`
+  return session.tenant ? '/uebersicht' : '/'
 }

@@ -11,8 +11,9 @@ import threading
 import time
 import unicodedata
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 from urllib.parse import quote
 
@@ -20,20 +21,36 @@ import anyio
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
-from . import config, geo, intel, logfilter, members, metrics, models, privacy, runtime, schemas, security, state, web
+from . import (
+    config,
+    geo,
+    intel,
+    logfilter,
+    members,
+    metrics,
+    models,
+    privacy,
+    runtime,
+    schemas,
+    security,
+    shares,
+    state,
+    web,
+)
 from .activity import ACTIVITY_LIMIT, ACTIVITY_MAX, activity
-from .attachments import EXTENSIONS, StorageError, content_matches, max_upload, quota_bytes, storage
+from .attachments import EXTENSIONS, StorageError, content_matches, mark_uploaded, max_upload, quota_bytes, storage
 from .auth import TENANT_SLUG, User, can_write, get_config, require_user
 from .db import engine, get_session, snapshot_session
 from .geo import UpstreamError
 from .integrity import VerifyBusy, key_id, maybe_anchor, public_key_b64, signing_key, verify_tenant
+from .jobs import xact_lock
 from .logbook import build_logbook, build_year_report, iter_trips_csv
-from .migrate import create_schema, head_revision
+from .migrate import create_schema, head_revision, known_revisions, schema_state
 from .report import build_report
 from .schemas import is_month
 from .stats import VehicleData, current_km_by_vehicle, load_vehicle, vehicle_stats
@@ -259,6 +276,10 @@ class Access:
     tenant: models.Tenant
     role: str          # "admin" | "write" | "read"
     user: User
+    # Fahrzeug-Scope (docs/FAHRZEUG-TEILEN.md): None = Mitglied (voller Zugriff), sonst die freigegebenen
+    # Fahrzeuge eines Nicht-Mitglieds; `share_roles` = Rolle je Fahrzeug, `role` = höchste davon
+    vehicle_scope: frozenset[str] | None = None
+    share_roles: dict = field(default_factory=dict)
 
     @property
     def writable(self) -> bool:
@@ -268,6 +289,11 @@ class Access:
     def masked(self) -> bool:
         """Leserolle: Privatfahrten/private Orte maskiert."""
         return not self.writable
+
+    @property
+    def own_sub(self) -> str | None:
+        """Im Fahrzeug-Scope: eigener sub (fremde Fahrten maskiert); Mitglieder: None."""
+        return self.user.sub if self.vehicle_scope is not None else None
 
 
 def _get_or_create_tenant(db: Session, slug: str) -> models.Tenant:
@@ -285,14 +311,25 @@ def _get_or_create_tenant(db: Session, slug: str) -> models.Tenant:
 
 
 def tenant_access(tenant: str, user: CurrentUser, db: DB) -> Access:
+    """Mitglied (Token-Gruppen) → voller Zugriff. Sonst aktive Fahrzeugfreigaben (bei jeder Anfrage aus der DB:
+    ein Entzug wirkt sofort) → Fahrzeug-Scope mit der Rolle der Freigabe. Sonst 403."""
     slug = tenant.lower()
-    role = user.tenants.get(slug) if len(slug) <= 64 and TENANT_SLUG.match(slug) else None
-    if role is None:
+    valid = len(slug) <= 64 and TENANT_SLUG.match(slug)
+    role = user.tenants.get(slug) if valid else None
+    if role is not None:
+        security.set_tenant(slug)
+        return Access(_get_or_create_tenant(db, slug), role, user)
+    t = db.scalar(select(models.Tenant).where(models.Tenant.slug == slug)) if valid else None
+    roles = shares.scope_roles(db, t.id, user.sub) if t is not None else {}
+    if not roles:
         security.mark_probe("forbidden_tenant")
         security.event("forbidden_tenant", status=403, tenant=slug, reason="kein Mandantenrecht")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Kein Zugriff auf diesen Mandanten")
     security.set_tenant(slug)
-    return Access(_get_or_create_tenant(db, slug), role, user)
+    best = None
+    for r in roles.values():
+        best = shares.higher(best, r)
+    return Access(t, best, user, vehicle_scope=frozenset(roles), share_roles=roles)
 
 
 TenantAccess = Annotated[Access, Depends(tenant_access)]
@@ -339,19 +376,20 @@ MemberId = Annotated[str, Depends(member_id)]
 
 def _vehicle_or_404(db: Session, access: Access, vid: str, **kw) -> VehicleData:
     """404 nur, wenn das Fahrzeug nie existiert hat bzw. einem anderen Mandanten gehört (Berichte:
-    allow_deleted=True → auch stornierte Fahrzeuge)."""
-    data = load_vehicle(db, access.tenant.id, vid, **kw) if UUID_RE.match(vid) else None
+    allow_deleted=True → auch stornierte Fahrzeuge); im Fahrzeug-Scope auch für nicht freigegebene Fahrzeuge."""
+    in_scope = access.vehicle_scope is None or vid.lower() in access.vehicle_scope
+    data = load_vehicle(db, access.tenant.id, vid, **kw) if UUID_RE.match(vid) and in_scope else None
     if data is None:
         raise _not_found("Fahrzeug nicht gefunden")
     return data
 
 
-def _rate(access: "Access", name: str, env: str, default: int) -> None:
+def _rate(access: Access, name: str, env: str, default: int) -> None:
     """Rate-Limit je Benutzer (RateLimiter aus intel, 429 mit Retry-After)."""
     intel.limiter.check(f"{name}:{access.user.sub}", intel.env_limit(env, default))
 
 
-def _report_rate(access: "Access") -> None:
+def _report_rate(access: Access) -> None:
     _rate(access, "report", "RATE_REPORTS", 20)
 
 
@@ -360,8 +398,16 @@ def _require_write(access: Access) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur Lesezugriff auf diesen Mandanten")
 
 
+def _deny_scope(access: Access) -> None:
+    """Mandantenweite Funktionen (Monatsabschluss, Mitglieder, Integrität, Aktivität, Steuer/Jahresbericht):
+    nicht im Fahrzeug-Scope."""
+    if access.vehicle_scope is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Im geteilten Fahrzeug nicht verfügbar")
+
+
 def _require_admin_web(access: Access) -> None:
     """Mitgliederverwaltung: Rolle admin UND Token des Web-Frontends (azp = OIDC_WEB_CLIENT_ID)."""
+    _deny_scope(access)
     if access.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur für Verwalter dieses Mandanten")
     if not access.user.web:
@@ -426,19 +472,38 @@ def content_disposition(filename: str, disposition: str = "attachment") -> str:
 _pdf_lock = threading.Lock()
 _pdf_slots: threading.BoundedSemaphore | None = None
 _pdf_busy = 0
+_pdf_waiting = 0
+PDF_WAIT_MAX_S = 1.0
+
+
+def _pdf_busy_error() -> HTTPException:
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Berichtserzeugung ausgelastet – bitte erneut",
+                         headers={"Retry-After": "5"})
 
 
 @contextmanager
 def pdf_slot():
-    """PDF_CONCURRENCY (2) gleichzeitige PDF-Erzeugungen je Worker (Speicherspitzen); weitere warten bis
-    PDF_WAIT_S (20 s), dann 503 mit Retry-After."""
-    global _pdf_slots, _pdf_busy
+    """PDF_CONCURRENCY (2) gleichzeitige PDF-Erzeugungen je Worker (Speicherspitzen). Weitere warten höchstens
+    PDF_WAIT_S (Default 1 s, max. 1 s) und nur, solange höchstens PDF_QUEUE (Default 2 × PDF_CONCURRENCY)
+    Anfragen warten – sonst sofort 503 mit Retry-After. So blockieren wartende PDF-Anfragen nie den Threadpool
+    der übrigen sync-Endpunkte (/sync, /changes …)."""
+    global _pdf_slots, _pdf_busy, _pdf_waiting
+    concurrency = config.env_int("PDF_CONCURRENCY", 2, minimum=1)
     with _pdf_lock:
         if _pdf_slots is None:
-            _pdf_slots = threading.BoundedSemaphore(config.env_int("PDF_CONCURRENCY", 2, minimum=1))
-    if not _pdf_slots.acquire(timeout=config.env_float("PDF_WAIT_S", 20.0)):
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Berichtserzeugung ausgelastet – bitte erneut",
-                            headers={"Retry-After": "5"})
+            _pdf_slots = threading.BoundedSemaphore(concurrency)
+    if not _pdf_slots.acquire(blocking=False):
+        with _pdf_lock:
+            if _pdf_waiting >= config.env_int("PDF_QUEUE", 2 * concurrency, minimum=0):
+                raise _pdf_busy_error()
+            _pdf_waiting += 1
+        try:
+            got = _pdf_slots.acquire(timeout=min(config.env_float("PDF_WAIT_S", PDF_WAIT_MAX_S), PDF_WAIT_MAX_S))
+        finally:
+            with _pdf_lock:
+                _pdf_waiting -= 1
+        if not got:
+            raise _pdf_busy_error()
     with _pdf_lock:
         _pdf_busy += 1
     try:
@@ -469,6 +534,7 @@ def _gauges() -> list[tuple[str, str, dict, float]]:
         out.append(("fzb_threadpool_busy", "belegte Threads", {}, float(_thread_limiter.borrowed_tokens)))
         out.append(("fzb_threadpool_size", "Threadpool-Grösse", {}, float(_thread_limiter.total_tokens)))
     out.append(("fzb_pdf_in_progress", "laufende PDF-Erzeugungen", {}, float(_pdf_busy)))
+    out.append(("fzb_pdf_waiting", "auf einen PDF-Platz wartende Anfragen", {}, float(_pdf_waiting)))
     return out
 
 
@@ -476,53 +542,68 @@ metrics.register_gauge(_gauges)
 
 
 # ---------- öffentlich ----------
+# Health-Endpunkte sind async: sie laufen in der Event-Loop und hängen nie vom (evtl. ausgelasteten) Threadpool
+# der sync-Endpunkte ab. Die DB-Prüfung der Readiness läuft in einem eigenen Mini-Pool mit Zeitlimit.
+_health_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fzb-health")
+
+
 @app.get("/health")
-def health():
+async def health():
     """Leichtgewichtig (keine DB/Netz): "degraded", wenn der gemeinsame Zustand zuletzt nicht erreichbar war."""
     shared = state.shared()
     return {"status": "degraded" if shared is not None and shared.degraded() else "ok"}
 
 
 @app.get("/health/live", include_in_schema=False)
-def health_live():
+async def health_live():
     """Liveness: Prozess antwortet (keine Abhängigkeiten)."""
     return {"status": "ok"}
 
 
 _head: str | None = None
+_known: frozenset[str] | None = None
 
 
-def _schema_ok() -> bool:
-    global _head
+def _schema_state() -> str:
+    """ok | compatible_newer | migration_pending | schema_newer (app.migrate.schema_state)."""
+    global _head, _known
     if _head is None:
-        _head = head_revision()
+        _head, _known = head_revision(), known_revisions()
     with engine.connect() as conn:
         try:
             current = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         except SQLAlchemyError:
-            return False
-    return current == _head
+            return "migration_pending"
+        return schema_state(conn, current, _head, _known)
 
 
 @app.get("/health/ready", include_in_schema=False)
-def health_ready():
-    """Readiness: DB erreichbar und Schema = Alembic head, gemeinsamer Zustand erreichbar, kein SIGTERM."""
+async def health_ready():
+    """Readiness: DB erreichbar, Schema = Alembic head oder ein neuerer, als kompatibel markierter Stand
+    (Rolling Update/Rollback, app.migrate), kein SIGTERM. Valkey-Ausfall macht NICHT unbereit (alle Pods teilen
+    Valkey – sonst Totalausfall bei dessen Neustart): 200 mit "degraded": true; Rate-Limits laufen dann
+    lokal mit dem Budget-Anteil je Prozess, Sperren lokal (app.security)."""
     checks = {"shutdown": "ok" if not SHUTTING_DOWN.is_set() else "shutting_down"}
+    loop = asyncio.get_running_loop()
     try:
-        checks["database"] = "ok" if _schema_ok() else "migration_pending"
-    except SQLAlchemyError:
+        checks["database"] = await asyncio.wait_for(loop.run_in_executor(_health_pool, _schema_state),
+                                                    timeout=config.env_float("HEALTH_DB_TIMEOUT_S", 2.0))
+    except (SQLAlchemyError, TimeoutError):
         checks["database"] = "unavailable"
     shared = state.shared()
     if shared is None:
         checks["state"] = "memory"
     else:
         try:
-            shared.ping()
+            await shared.aping()
             checks["state"] = "ok"
         except state.StateUnavailable:
             checks["state"] = "unavailable"
-    ready = all(v in ("ok", "memory") for v in checks.values())
-    return JSONResponse({"status": "ready" if ready else "not_ready", **checks}, status_code=200 if ready else 503)
+    ready = checks["shutdown"] == "ok" and checks["database"] in ("ok", "compatible_newer")
+    body = {"status": "ready" if ready else "not_ready", **checks}
+    if checks["state"] == "unavailable" or checks["database"] == "compatible_newer":
+        body["degraded"] = True
+    return JSONResponse(body, status_code=200 if ready else 503)
 
 
 def _metrics_allowed(request: Request) -> bool:
@@ -554,22 +635,35 @@ def get_metrics(request: Request):
                              headers={"Cache-Control": "no-store"})
 
 
+DEFAULT_SOURCE_URL = "https://github.com/jboettge/odovio"
+
+
+def source_url() -> str:
+    """Quellcode-Link (AGPL-3.0 § 13): SOURCE_URL, nur https; sonst das öffentliche Repository.
+    Wer eine geänderte Fassung betreibt, setzt SOURCE_URL auf deren Quellcode."""
+    v = (os.environ.get("SOURCE_URL") or "").strip()
+    return v if v.startswith("https://") and len(v) <= 300 and not any(c.isspace() for c in v) else DEFAULT_SOURCE_URL
+
+
 @app.get("/auth/config", response_model=schemas.AuthConfig)
 def auth_config():
-    """OIDC-Parameter für die App (nur die Server-URL muss konfiguriert werden)."""
+    """OIDC-Parameter für die App (nur die Server-URL muss konfiguriert werden) und Quellcode-Link."""
     cfg = get_config()
     return {"issuer": cfg.issuer, "client_id": cfg.client_id, "web_client_id": cfg.web_client_id,
-            "scopes": "openid profile offline_access"}
+            "scopes": "openid profile offline_access", "source_url": source_url()}
 
 
 # ---------- Benutzer / Mandanten ----------
 @app.get("/api/me", response_model=schemas.Me)
-def me(user: CurrentUser):
+def me(user: CurrentUser, db: DB):
+    """Mitgliedschaften (`tenants`, aus dem Token) und geteilte Fahrzeuge in fremden Fahrzeugbüchern
+    (`shared_vehicles`, aus der DB)."""
     return {
         "sub": user.sub,
         "name": user.name,
         "display_name": user.display_name,
         "tenants": [{"slug": s, "role": r} for s, r in sorted(user.tenants.items())],
+        "shared_vehicles": shares.shared_vehicles(db, user),
     }
 
 
@@ -583,11 +677,18 @@ def checklist_templates(_: CurrentUser):
 def get_changes(access: TenantAccess, db: DB, since: Annotated[int, Query(ge=0)] = 0,
                 limit: Annotated[int, Query(ge=1, le=CHANGES_MAX)] = CHANGES_LIMIT):
     """Änderungen seit `since`, seitenweise: solange `has_more`, mit since=cursor erneut abrufen.
-    Leserolle: Privatfahrten und private Orte maskiert."""
+    Leserolle: Privatfahrten und private Orte maskiert. Fahrzeug-Scope: nur Zeilen der freigegebenen Fahrzeuge,
+    fremde Fahrten maskiert (docs/FAHRZEUG-TEILEN.md).
+    Rate-Limit gestaffelt (Review X7): since=0 (Vollabgleich) RATE_FULL_SYNC; liegt `since` mehr als CHANGES_MAX
+    Revisionen hinter dem Stand (weitere Seiten eines Vollabgleichs bzw. since=1 statt 0) RATE_DEEP_SYNC;
+    inkrementell nur die allgemeinen Limits."""
+    db.refresh(access.tenant)
     if since == 0:
         _rate(access, "changes0", "RATE_FULL_SYNC", 10)
-    db.refresh(access.tenant)
-    return changes_since(db, access.tenant, since, limit, mask_private=access.masked)
+    elif access.tenant.seq - since > CHANGES_MAX:
+        _rate(access, "changes-deep", "RATE_DEEP_SYNC", 60)
+    return changes_since(db, access.tenant, since, limit, mask_private=access.masked, scope=access.vehicle_scope,
+                         own_sub=access.own_sub)
 
 
 @app.post("/api/t/{tenant}/sync", response_model=schemas.SyncResponse,
@@ -596,7 +697,8 @@ def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
     _require_write(access)
     try:
         tenant = _locked_tenant(db, access)
-        results = apply_ops(db, tenant, access.user, req.ops)
+        results = apply_ops(db, tenant, access.user, req.ops,
+                            scope_roles=access.share_roles if access.vehicle_scope is not None else None)
         maybe_anchor(db, tenant)
         db.commit()
     except SQLAlchemyError as e:
@@ -612,6 +714,8 @@ def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
 @app.get("/api/t/{tenant}/vehicles")
 def list_vehicles(access: TenantAccess, db: DB):
     q = select(models.Vehicle).where(models.Vehicle.tenant_id == access.tenant.id, models.Vehicle.deleted.is_(False))
+    if access.vehicle_scope is not None:
+        q = q.where(models.Vehicle.id.in_(sorted(access.vehicle_scope)))
     kms = current_km_by_vehicle(db, access.tenant.id)
     return [{"id": v.id, "name": v.name, "plate": v.plate, "current_km": max(v.initial_km, kms.get(v.id, 0))}
             for v in db.scalars(q.order_by(models.Vehicle.name))]
@@ -651,7 +755,9 @@ MonthQ = Annotated[str | None, Query(max_length=7)]
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips/check")
 def trips_check(vid: VehicleId, access: TenantAccess, db: DB, month: Annotated[str, Query(max_length=7)]):
-    """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden)."""
+    """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden).
+    Teil des Monatsabschlusses → nicht im Fahrzeug-Scope."""
+    _deny_scope(access)
     first, last = month_bounds(_month(month))
     data = _vehicle_or_404(db, access, vid, allow_deleted=True, date_from=first, date_to=last, children=False)
     return check_month(db, access.tenant, data, month)
@@ -662,6 +768,7 @@ def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, ac
                  background: BackgroundTasks):
     """Monatsabschluss (nur abgelaufene Monate, lokale Zeit): Fahrten sperren, Namen einfrieren,
     Abschluss ins Journal, signierten Anker erzwingen."""
+    _deny_scope(access)
     _require_write(access)
     first, last = month_bounds(_month(month))
     if month >= current_month():
@@ -696,7 +803,7 @@ def get_logbook(vid: VehicleId, access: TenantAccess, db: DB, month: MonthQ = No
         tenant = s.get(models.Tenant, access.tenant.id)
         data = _vehicle_or_404(s, access, vid, allow_deleted=True, children=False)
         pdf = build_logbook(s, tenant, data, date_from, date_to, access.user.name,
-                            mask_private=access.masked)
+                            mask_private=access.masked, own_sub=access.own_sub)
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": content_disposition(
         f"Fahrtenbuch_{data.vehicle.name}_{month or f'{date_from}_{date_to}'}.pdf")})
 
@@ -706,7 +813,8 @@ def _csv_rows(access: Access, vid: str, date_from: dt.date, date_to: dt.date):
     with snapshot_session() as s:
         tenant = s.get(models.Tenant, access.tenant.id)
         data = _vehicle_or_404(s, access, vid, allow_deleted=True, children=False)
-        yield from iter_trips_csv(s, tenant, data, date_from, date_to, mask_private=access.masked)
+        yield from iter_trips_csv(s, tenant, data, date_from, date_to, mask_private=access.masked,
+                                  own_sub=access.own_sub)
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips.csv", response_class=Response)
@@ -725,6 +833,7 @@ YearQ = Annotated[int | None, Query(ge=2000, le=2100)]
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report")
 def get_year_report(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
+    _deny_scope(access)
     _report_rate(access)
     data = _vehicle_or_404(db, access, vid, allow_deleted=True)
     return year_report(db, access.tenant, data, year or today().year)
@@ -732,6 +841,7 @@ def get_year_report(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report.pdf", response_class=Response)
 def get_year_report_pdf(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
+    _deny_scope(access)
     _report_rate(access)
     year = year or today().year
     _vehicle_or_404(db, access, vid, allow_deleted=True, children=False)
@@ -755,7 +865,9 @@ async def _raw_body(request: Request) -> bytes:
     return await request.body()
 
 
-def _attachment_or_404(db: Session, access: Access, aid: str) -> models.Attachment:
+def _attachment_or_404(db: Session, access: Access, aid: str, write: bool = False) -> models.Attachment:
+    """Fremder Mandant bzw. im Fahrzeug-Scope ein Beleg ohne freigegebenes Fahrzeug → wie nicht vorhanden.
+    write (Upload im Scope): alle Verweise im Scope und Rolle write für deren Fahrzeuge."""
     try:
         aid = str(uuid.UUID(aid))
     except ValueError:
@@ -763,6 +875,14 @@ def _attachment_or_404(db: Session, access: Access, aid: str) -> models.Attachme
     att = db.get(models.Attachment, aid)
     if att is None or att.tenant_id != access.tenant.id:   # fremder Mandant → wie nicht vorhanden
         raise _not_found("Beleg nicht gefunden")
+    scope = access.vehicle_scope
+    if scope is not None:
+        if not shares.readable(db, access.tenant.id, "attachment", att, scope):
+            raise _not_found("Beleg nicht gefunden")
+        if write:
+            vids = shares.vehicles_for_write(db, access.tenant.id, "attachment", att, scope)
+            if vids is None or any(access.share_roles.get(v) != "write" for v in vids):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur Lesezugriff auf dieses Fahrzeug")
     return att
 
 
@@ -771,8 +891,9 @@ def _storage_unavailable() -> HTTPException:
                          headers={"Retry-After": "30"})
 
 
-def _existing_blob(st, access: Access, att: models.Attachment):
+def _existing_blob(st, db: Session, access: Access, att: models.Attachment):
     if st.sha256(access.tenant.id, att.id) == att.sha256:
+        mark_uploaded(db, access.tenant.id, att.id, att.sha256)
         return JSONResponse({"stored": True, "existing": True}, status_code=status.HTTP_200_OK)
     log.error("Beleg %s: gespeicherte Datei weicht von der Prüfsumme ab – nicht überschrieben", att.id)
     raise _upload_rejected(status.HTTP_409_CONFLICT, "Datei existiert bereits mit anderem Inhalt", "exists")
@@ -794,7 +915,7 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
                         body: Annotated[bytes, Depends(_raw_body)]):
     """Datei zu bestehenden Beleg-Metadaten hochladen (Roh-Body, Content-Type = mime der Metadaten).
     Idempotent; eine gespeicherte Datei wird nie überschrieben."""
-    att = _attachment_or_404(db, access, aid)
+    att = _attachment_or_404(db, access, aid, write=True)
     if len(body) > schemas.MAX_ATTACHMENT_BYTES:
         raise _upload_rejected(status.HTTP_413_CONTENT_TOO_LARGE, "Anfrage zu gross", "too_large")
     if _media_type(request.headers.get("content-type")) != att.mime:
@@ -811,7 +932,7 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
     try:
         st = storage()
         if st.exists(access.tenant.id, att.id):
-            return _existing_blob(st, access, att)
+            return _existing_blob(st, db, access, att)
         if att.deleted:
             raise _upload_rejected(status.HTTP_409_CONFLICT, "Beleg storniert", "deleted")
         quota = quota_bytes()
@@ -820,12 +941,13 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
                                    f"Speicherkontingent für Belege erschöpft (max. {quota // (1024 * 1024)} MB je "
                                    "Mandant)", "quota")
         if not st.put(access.tenant.id, att.id, body, att.mime, att.sha256):   # parallel gespeichert
-            return _existing_blob(st, access, att)
+            return _existing_blob(st, db, access, att)
     except StorageError as e:
         raise _storage_unavailable() from e
     except OSError as e:
         log.error("Beleg %s: Speichern fehlgeschlagen (%s)", att.id, type(e).__name__)
         raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "Datei konnte nicht gespeichert werden") from e
+    mark_uploaded(db, access.tenant.id, att.id, att.sha256)    # Existenz belegt → späteres Fehlen ist ein Befund
     if url := webhook_url():
         background.add_task(send_webhook, url, {
             "event": "attachment.uploaded", "tenant": access.tenant.slug, "attachment_id": att.id,
@@ -857,9 +979,20 @@ def get_attachment_blob(aid: AttachmentId, access: TenantAccess, db: DB):
 # ---------- Revisionssicherheit ----------
 @app.get("/api/t/{tenant}/history/{entity}/{eid}", response_model=list[schemas.RevisionOut])
 def get_history(entity: str, eid: str, access: TenantAccess, db: DB):
+    """Revisionsverlauf eines Objekts. Leserolle: Privatmaskierung. Fahrzeug-Scope: nur Objekte der
+    freigegebenen Fahrzeuge (sonst 404, auch Orte/Kunden/Regeln), fremde Fahrten in allen Ständen maskiert."""
     if entity not in ENTITIES:
         raise _not_found("Unbekannter Objekttyp")
     eid = _uuid_or_404(eid, "Objekt nicht gefunden")
+    model, schema, _ = ENTITIES[entity]
+    obj = db.get(model, eid)
+    if obj is not None and obj.tenant_id != access.tenant.id:
+        obj = None
+    foreign = False
+    if access.vehicle_scope is not None:
+        if obj is None or not shares.readable(db, access.tenant.id, entity, obj, access.vehicle_scope):
+            raise _not_found("Objekt nicht gefunden")
+        foreign = entity == "trip" and obj.driver_sub != access.user.sub
     q = select(models.Revision).where(
         models.Revision.tenant_id == access.tenant.id,
         models.Revision.entity == entity,
@@ -867,41 +1000,75 @@ def get_history(entity: str, eid: str, access: TenantAccess, db: DB):
     ).order_by(models.Revision.seq)
     out = [{**{f: getattr(r, f) for f in schemas.RevisionOut.model_fields if f != "data"},
             "data": json.loads(r.data)} for r in db.scalars(q)]
-    if access.masked and out:
+    if (access.masked or foreign) and out:
         # Leserolle: ist das Objekt heute privat, werden auch ältere Stände maskiert
-        model, schema, _ = ENTITIES[entity]
-        obj = db.get(model, out[0]["entity_id"])
-        force = obj is not None and obj.tenant_id == access.tenant.id and \
-            privacy.is_private(entity, snapshot(obj, schema))
+        force = obj is not None and privacy.is_private(entity, snapshot(obj, schema))
         for r in out:
-            r["data"] = privacy.mask(entity, r["data"], force)
+            r["data"] = privacy.view(entity, r["data"], mask_private=access.masked, foreign=foreign, force=force)
     return out
+
+
+# ?full=1 → 409 in Folge je Mandant (je Worker); ab VERIFY_BUSY_ALERT als Warnung im Sicherheits-Log: eine
+# Vollprüfung, die nie zustande kommt, kann auf einen festgehaltenen Advisory-Lock hindeuten (s. integrity)
+VERIFY_BUSY_ALERT = 3
+_verify_busy: dict[int, int] = {}
+_verify_busy_lock = threading.Lock()
+
+
+def _verify_busy_count(tenant_id: int, busy: bool) -> int:
+    with _verify_busy_lock:
+        n = _verify_busy[tenant_id] = _verify_busy.get(tenant_id, 0) + 1 if busy else 0
+        return n
 
 
 @app.get("/api/t/{tenant}/audit/verify", response_model=schemas.AuditResult)
 def audit_verify(access: TenantAccess, db: DB, full: Annotated[bool, Query()] = False):
     """Integritätsprüfung in einem konsistenten Snapshot; inkrementell ab dem zuletzt bestätigten Stand,
     `full=1` erzwingt die Vollprüfung (Kette + alle Belegdateien)."""
+    _deny_scope(access)
     _rate(access, "verify", "RATE_VERIFY", 10)
     _release(db)
     try:
-        return verify_tenant(access.tenant.id, full)
+        result = verify_tenant(access.tenant.id, full)
     except VerifyBusy:
+        n = _verify_busy_count(access.tenant.id, True)
+        security.event("verify_full_busy", status=409, reason=f"Vollprüfung läuft bereits ({n}× in Folge)",
+                       count=n, warn=n >= VERIFY_BUSY_ALERT)
         raise HTTPException(status.HTTP_409_CONFLICT, "Vollprüfung dieses Mandanten läuft bereits",
                             headers={"Retry-After": "30"}) from None
+    if full:
+        _verify_busy_count(access.tenant.id, False)
+    return result
+
+
+ANCHORS_PAGE_MAX = 1000
 
 
 @app.get("/api/t/{tenant}/audit/anchors", response_model=schemas.AnchorList)
-def audit_anchors(access: TenantAccess, db: DB):
-    """Signierte Anker zur externen Archivierung (z. B. täglich per n8n → Paperless)."""
+def audit_anchors(access: TenantAccess, db: DB,
+                  after_seq: Annotated[int | None, Query(ge=0)] = None,
+                  limit: Annotated[int | None, Query(ge=1, le=ANCHORS_PAGE_MAX)] = None):
+    """Signierte Anker zur externen Archivierung (z. B. täglich per n8n → Paperless), aufsteigend nach Seq.
+    Paging (Review S15): `after_seq` (nur Anker mit grösserer Seq) und `limit`; ist danach noch mehr vorhanden,
+    nennt `next_after_seq` den Wert für die nächste Seite. Ohne `limit` wie bisher alle (ab `after_seq`).
+    `total` = Anzahl aller Anker des Mandanten."""
+    _deny_scope(access)
     key = signing_key()
-    q = select(models.Anchor).where(models.Anchor.tenant_id == access.tenant.id).order_by(models.Anchor.seq)
+    tenant_q = models.Anchor.tenant_id == access.tenant.id
+    q = select(models.Anchor).where(tenant_q).order_by(models.Anchor.seq)
+    if after_seq is not None:
+        q = q.where(models.Anchor.seq > after_seq)
+    rows = list(db.scalars(q if limit is None else q.limit(limit + 1)))
+    more = limit is not None and len(rows) > limit
+    rows = rows[:limit] if more else rows
     return {
         "tenant": access.tenant.slug,
         "public_key": public_key_b64(key) if key else None,
         "key_id": key_id(key) if key else None,
         "message_format": "fahrzeugbuch-anchor|<tenant>|<seq>|<head_hash>|<created_at>",
-        "anchors": [{c: getattr(a, c) for c in schemas.AnchorOut.model_fields} for a in db.scalars(q)],
+        "anchors": [{c: getattr(a, c) for c in schemas.AnchorOut.model_fields} for a in rows],
+        "total": db.scalar(select(func.count()).select_from(models.Anchor).where(tenant_q)),
+        "next_after_seq": rows[-1].seq if more else None,
     }
 
 
@@ -912,6 +1079,7 @@ def get_activity(access: TenantAccess, db: DB,
                  before_seq: Annotated[int | None, Query(ge=1)] = None):
     """Letzte Änderungen (neueste zuerst) als Kurztexte; weiter mit before_seq=next_before_seq.
     Leserolle: Privatfahrten maskiert („Privatfahrt · 22 km“)."""
+    _deny_scope(access)
     _rate(access, "activity", "RATE_ACTIVITY", 60)
     return activity(db, access.tenant.id, limit, before_seq, mask=access.masked)
 
@@ -924,62 +1092,282 @@ def _manageable(access: Access) -> bool:
 def get_members(access: TenantAccess, db: DB):
     """Mitglieder aus Keycloak (Gruppen des Mandanten) bzw. ohne Keycloak-Admin-Konfiguration die Akteure
     des Journals (role null, source "activity"). E-Mail nur für Verwalter."""
+    _deny_scope(access)
     _rate(access, "members", "RATE_MEMBERS", 30)
     return {"members": members.list_members(db, access.tenant, is_admin=access.role == "admin"),
             "manageable": _manageable(access)}
 
 
-def _member_admin(access: Access, db: Session) -> tuple[members.KeycloakAdmin, models.Tenant]:
-    """Verwalter im Web-Frontend + Keycloak konfiguriert; Mandantenzeile sperren (Änderungen je Mandant
-    nacheinander → „letzter Verwalter“ sicher geprüft, Journal sequenziell)."""
+def _member_admin(access: Access, db: Session) -> members.KeycloakAdmin:
+    """Verwalter im Web-Frontend + Keycloak konfiguriert; Änderungen je Mandant nacheinander („letzter Verwalter“
+    sicher geprüft): PostgreSQL per Advisory-Lock "members" – die Mandantenzeile wird erst fürs Journal gesperrt,
+    Syncs warten so nicht auf Keycloak; SQLite (ein Schreiber) sperrt wie bisher sofort."""
     _require_admin_web(access)
     _rate(access, "members-write", "RATE_MEMBERS", 30)
     kc = members.admin_client()
     if kc is None:
         raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, members.NOT_CONFIGURED)
-    return kc, _locked_tenant(db, access)
+    if db.get_bind().dialect.name == "postgresql":
+        xact_lock(db, "members", access.tenant.id)
+    else:
+        _locked_tenant(db, access)
+    return kc
 
 
-def _member_change(db: Session, tenant: models.Tenant, fn):
-    """Keycloak ändern, dann Journal (Revision „membership“) committen; Fehler → nichts im Journal."""
+def _member_change(db: Session, access: Access, fn):
+    """Keycloak ändern, dann Journal (Revision „membership“) unter der Mandantensperre committen. Scheitert ein
+    Schritt (Keycloak, Journal, Commit), werden ausgeführte Keycloak-Schritte zurückgenommen (Kompensation) und
+    nichts erscheint im Journal."""
+    change = members.Change()
     try:
-        out = fn(tenant)
+        out = fn(access.tenant, change)
+        tenant = _locked_tenant(db, access)
+        for entry in change.entries:
+            entry(tenant)
+        maybe_anchor(db, tenant)
+        db.commit()
     except (UpstreamError, members.KeycloakDenied) as e:
+        change.compensate()
         db.rollback()
         raise members.upstream_error(e) from e
     except HTTPException:
+        change.compensate()
         db.rollback()
         raise
-    maybe_anchor(db, tenant)
-    db.commit()
+    except Exception:
+        change.compensate()
+        db.rollback()
+        log.exception("Mitgliederänderung fehlgeschlagen – Keycloak-Schritte zurückgenommen")
+        raise
     return out
 
 
 @app.post("/api/t/{tenant}/members", response_model=schemas.Member, status_code=status.HTTP_201_CREATED)
 def add_member(req: schemas.MemberCreate, access: TenantAccess, db: DB):
     """Benutzer (Benutzername oder E-Mail, muss in Keycloak existieren) mit genau einer Rolle aufnehmen."""
-    kc, tenant = _member_admin(access, db)
-    out = _member_change(db, tenant, lambda t: members.add_member(db, t, access.user, kc, req.user, req.role,
-                                                                  is_admin=True))
+    kc = _member_admin(access, db)
+    out = _member_change(db, access, lambda t, ch: members.add_member(db, t, access.user, kc, req.user, req.role,
+                                                                      is_admin=True, change=ch))
     security.event("admin_action", status=201, reason="member_add", target=out["id"], role=req.role)
     return out
 
 
 @app.patch("/api/t/{tenant}/members/{member_id}", response_model=schemas.Member)
 def patch_member(member_id: MemberId, req: schemas.MemberUpdate, access: TenantAccess, db: DB):
-    kc, tenant = _member_admin(access, db)
-    out = _member_change(db, tenant, lambda t: members.change_role(db, t, access.user, kc, member_id, req.role,
-                                                                   is_admin=True))
+    kc = _member_admin(access, db)
+    out = _member_change(db, access, lambda t, ch: members.change_role(db, t, access.user, kc, member_id,
+                                                                       req.role, is_admin=True, change=ch))
     security.event("admin_action", status=200, reason="member_role", target=member_id, role=req.role)
     return out
 
 
 @app.delete("/api/t/{tenant}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_member(member_id: MemberId, access: TenantAccess, db: DB):
-    kc, tenant = _member_admin(access, db)
-    _member_change(db, tenant, lambda t: members.remove_member(db, t, access.user, kc, member_id))
+    kc = _member_admin(access, db)
+    _member_change(db, access, lambda t, ch: members.remove_member(db, t, access.user, kc, member_id, change=ch))
     security.event("admin_action", status=204, reason="member_remove", target=member_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------- Fahrzeug teilen (docs/FAHRZEUG-TEILEN.md) ----------
+INVITE_NOT_FOUND = "Einladung ungültig oder abgelaufen"
+
+
+def _share_admin(access: Access) -> None:
+    """Einladungen/Freigaben verwalten: Verwalter (admin) des Mandanten – App und Web."""
+    _deny_scope(access)
+    if access.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur für Verwalter dieses Mandanten")
+
+
+def _share_vehicle(db: Session, access: Access, vid: str, allow_deleted: bool = False) -> models.Vehicle:
+    v = db.get(models.Vehicle, vid)
+    if v is None or v.tenant_id != access.tenant.id or (v.deleted and not allow_deleted):
+        raise _not_found("Fahrzeug nicht gefunden")
+    return v
+
+
+def _vehicle_ref(v: models.Vehicle) -> dict:
+    return {"id": v.id, "name": v.name, "plate": v.plate}
+
+
+def _iso(t: dt.datetime) -> str:
+    return t.isoformat(timespec="seconds")
+
+
+def _commit_journal(db: Session, tenant: models.Tenant) -> None:
+    maybe_anchor(db, tenant)
+    db.commit()
+
+
+@app.post("/api/t/{tenant}/vehicles/{vid}/invites", response_model=schemas.InviteCreated,
+          status_code=status.HTTP_201_CREATED)
+def create_invite(vid: VehicleId, req: schemas.InviteCreate, access: TenantAccess, db: DB):
+    """QR-Einladung für dieses Fahrzeug (einmalig, ≤ 7 Tage). Der Token steht nur in dieser Antwort."""
+    _share_admin(access)
+    _rate(access, "invites", "RATE_INVITES", 30)
+    tenant = _locked_tenant(db, access)
+    v = _share_vehicle(db, access, vid)
+    token, now = shares.new_token(), dt.datetime.now(dt.UTC)
+    inv = models.VehicleInvite(id=models.new_id(), tenant_id=tenant.id, vehicle_id=v.id,
+                               token_hash=shares.token_hash(token), role=req.role, created_by=access.user.sub,
+                               created_at=_iso(now), expires_at=_iso(now + dt.timedelta(days=req.days)))
+    db.add(inv)
+    shares.journal(db, tenant, access.user, inv.id, "create",
+                   {"action": "invite", "vehicle_id": v.id, "role": req.role, "expires_at": inv.expires_at})
+    _commit_journal(db, tenant)
+    security.event("admin_action", status=201, reason="invite_create", target=inv.id, role=req.role)
+    return {"id": inv.id, "token": token, "url": shares.invite_url(token), "role": inv.role,
+            "expires_at": inv.expires_at, "vehicle": _vehicle_ref(v)}
+
+
+@app.get("/api/t/{tenant}/vehicles/{vid}/invites", response_model=list[schemas.InviteOut])
+def list_invites(vid: VehicleId, access: TenantAccess, db: DB):
+    """Offene Einladungen (nicht verbraucht, nicht widerrufen, nicht abgelaufen) – ohne Token."""
+    _share_admin(access)
+    v = _share_vehicle(db, access, vid, allow_deleted=True)
+    now = shares.now_iso()
+    q = select(models.VehicleInvite).where(
+        models.VehicleInvite.tenant_id == access.tenant.id, models.VehicleInvite.vehicle_id == v.id,
+        models.VehicleInvite.used_at.is_(None), models.VehicleInvite.revoked_at.is_(None),
+        models.VehicleInvite.expires_at > now).order_by(models.VehicleInvite.created_at, models.VehicleInvite.id)
+    invites = list(db.scalars(q))
+    # Anzeigename des Erstellers aus dem Journal (Revision «invite»), sonst sub
+    names = dict(db.execute(select(models.Revision.entity_id, models.Revision.actor_name).where(
+        models.Revision.tenant_id == access.tenant.id, models.Revision.entity == shares.ENTITY,
+        models.Revision.action == "create", models.Revision.entity_id.in_([i.id for i in invites]))).all()) \
+        if invites else {}
+    return [{"id": i.id, "role": i.role, "created_at": i.created_at, "expires_at": i.expires_at,
+             "created_by": names.get(i.id) or i.created_by} for i in invites]
+
+
+@app.delete("/api/t/{tenant}/vehicles/{vid}/invites/{invite_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_invite(vid: VehicleId, invite_id: str, access: TenantAccess, db: DB):
+    """Einladung widerrufen; bereits verbrauchte/abgelaufene/widerrufene: nichts zu tun (204)."""
+    _share_admin(access)
+    iid = _uuid_or_404(invite_id, "Einladung nicht gefunden")
+    tenant = _locked_tenant(db, access)
+    inv = db.get(models.VehicleInvite, iid)
+    if inv is None or inv.tenant_id != tenant.id or inv.vehicle_id != vid:
+        raise _not_found("Einladung nicht gefunden")
+    if shares.is_open(inv):
+        inv.revoked_at = shares.now_iso()
+        shares.journal(db, tenant, access.user, inv.id, "delete",
+                       {"action": "invite_revoke", "vehicle_id": inv.vehicle_id, "role": inv.role})
+        _commit_journal(db, tenant)
+        security.event("admin_action", status=204, reason="invite_revoke", target=inv.id)
+    else:
+        db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/t/{tenant}/vehicles/{vid}/shares", response_model=list[schemas.ShareOut])
+def list_shares(vid: VehicleId, access: TenantAccess, db: DB):
+    """Aktive Freigaben dieses Fahrzeugs."""
+    _share_admin(access)
+    v = _share_vehicle(db, access, vid, allow_deleted=True)
+    q = select(models.VehicleShare).where(
+        models.VehicleShare.tenant_id == access.tenant.id, models.VehicleShare.vehicle_id == v.id,
+        models.VehicleShare.revoked_at.is_(None)).order_by(models.VehicleShare.created_at, models.VehicleShare.id)
+    return [{"id": x.id, "user_name": x.user_name, "role": x.role, "created_at": x.created_at}
+            for x in db.scalars(q)]
+
+
+def _end_share(db: Session, tenant: models.Tenant, user: User, share: models.VehicleShare, action: str) -> None:
+    share.revoked_at = shares.now_iso()
+    shares.journal(db, tenant, user, share.id, "delete",
+                   {"action": action, "vehicle_id": share.vehicle_id, "role": share.role,
+                    "user_name": share.user_name})
+    _commit_journal(db, tenant)
+
+
+@app.delete("/api/t/{tenant}/vehicles/{vid}/shares/me", status_code=status.HTTP_204_NO_CONTENT)
+def leave_share(vid: VehicleId, access: TenantAccess, db: DB):
+    """Eigene Freigabe dieses Fahrzeugs aufgeben."""
+    tenant = _locked_tenant(db, access)
+    share = shares.active_share(db, tenant.id, vid, access.user.sub)
+    if share is None:
+        raise _not_found("Freigabe nicht gefunden")
+    _end_share(db, tenant, access.user, share, "leave")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.delete("/api/t/{tenant}/vehicles/{vid}/shares/{share_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_share(vid: VehicleId, share_id: str, access: TenantAccess, db: DB):
+    """Freigabe entziehen – wirkt sofort (Zugriff wird bei jeder Anfrage geprüft)."""
+    _share_admin(access)
+    sid = _uuid_or_404(share_id, "Freigabe nicht gefunden")
+    tenant = _locked_tenant(db, access)
+    share = db.get(models.VehicleShare, sid)
+    if share is None or share.tenant_id != tenant.id or share.vehicle_id != vid:
+        raise _not_found("Freigabe nicht gefunden")
+    if share.revoked_at is None:
+        _end_share(db, tenant, access.user, share, "revoke")
+        security.event("admin_action", status=204, reason="share_revoke", target=share.id)
+    else:
+        db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _invite_rate(user: User) -> None:
+    """Vorschau/Annehmen: Rate-Limit je Benutzer; ungültige Tokens zählen zudem wie fremde IDs für die
+    Brute-Force-Sperre (mark_probe)."""
+    intel.limiter.check(f"invite:{user.sub}", intel.env_limit("RATE_INVITE", 20))
+
+
+def _open_invite(db: Session, token: str, lock: bool = False) -> tuple[models.VehicleInvite, models.Vehicle,
+                                                                          models.Tenant]:
+    """Offene Einladung samt Fahrzeug und Mandant; ungültig/abgelaufen/verbraucht/widerrufen bzw. Fahrzeug
+    storniert → 404 mit einer Meldung für alle Fälle."""
+    inv = shares.invite_by_token(db, token, lock=lock)
+    v = db.get(models.Vehicle, inv.vehicle_id) if inv is not None else None
+    t = db.get(models.Tenant, inv.tenant_id) if inv is not None else None
+    if inv is None or v is None or t is None or v.deleted or v.tenant_id != inv.tenant_id:
+        security.mark_probe("invite_token")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, INVITE_NOT_FOUND)
+    return inv, v, t
+
+
+@app.get("/api/invites/{token}", response_model=schemas.InvitePreview)
+def preview_invite(token: str, user: CurrentUser, db: DB):
+    """Vorschau einer Einladung (angemeldet, beliebiger Nutzer)."""
+    _invite_rate(user)
+    inv, v, t = _open_invite(db, token)
+    already = "member" if t.slug in user.tenants else \
+        "shared" if shares.active_share(db, t.id, v.id, user.sub) is not None else None
+    return {"tenant": {"slug": t.slug, "name": t.name}, "vehicle": _vehicle_ref(v), "role": inv.role,
+            "expires_at": inv.expires_at, "already": already}
+
+
+@app.post("/api/invites/{token}/accept", response_model=schemas.InviteAccepted)
+def accept_invite(token: str, user: CurrentUser, db: DB):
+    """Einladung annehmen: Freigabe anlegen (bzw. Rolle aktualisieren), Einladung verbrauchen. Mitglieder des
+    Mandanten → 409. Unter der Mandantensperre: eine Einladung wird genau einmal verbraucht."""
+    _invite_rate(user)
+    _, _, t = _open_invite(db, token)
+    if t.slug in user.tenants:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bereits Mitglied dieses Fahrzeugbuchs")
+    tenant = db.scalar(select(models.Tenant).where(models.Tenant.id == t.id)
+                       .with_for_update().execution_options(populate_existing=True))
+    inv, v, _ = _open_invite(db, token, lock=True)       # erneut unter der Sperre (parallel angenommen?)
+    now = shares.now_iso()
+    name = (user.display_name or user.name or "")[:100] or None
+    share = shares.active_share(db, tenant.id, v.id, user.sub)
+    if share is None:
+        share = models.VehicleShare(id=models.new_id(), tenant_id=tenant.id, vehicle_id=v.id, user_sub=user.sub,
+                                    user_name=name, role=inv.role, created_by=inv.created_by, created_at=now)
+        db.add(share)
+        action, data = "create", {"action": "accept", "vehicle_id": v.id, "role": inv.role, "user_name": name}
+    else:
+        action, data = "update", {"action": "accept", "vehicle_id": v.id, "role": inv.role, "user_name": name,
+                                  "previous_role": share.role}
+        share.role, share.user_name = inv.role, name
+    inv.used_at, inv.used_by = now, user.sub
+    db.flush()
+    shares.journal(db, tenant, user, share.id, action, {**data, "invite_id": inv.id})
+    _commit_journal(db, tenant)
+    security.event("share_accept", status=200, reason="invite_accept", target=share.id, role=inv.role)
+    return {"tenant": tenant.slug, "vehicle_id": v.id, "role": inv.role}
 
 
 # Web-Frontend (SPA) – als letzte Route, damit alle API-Routen Vorrang haben

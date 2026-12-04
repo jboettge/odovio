@@ -51,6 +51,18 @@ export function purposeText(t: Trip): string {
   return '–'
 }
 
+/**
+ * Fremde Fahrt im Fahrzeug-Scope (geteiltes Fahrzeug, nicht Mitglied): der Server liefert nur Fahrer, Zeit und
+ * km-Stände; angezeigt als «Fahrt von <Name>», ohne Ziel/Zweck, nicht stornierbar.
+ */
+export function isForeignTrip(t: Pick<Trip, 'driver_sub'>, me: string | null | undefined, scoped: boolean): boolean {
+  return scoped && (!me || t.driver_sub !== me)
+}
+
+export function foreignTripLabel(t: Pick<Trip, 'driver_name'>): string {
+  return `Fahrt von ${t.driver_name?.trim() || 'Unbekannt'}`
+}
+
 /** Darf der Ort Koordinaten zeigen? Wohnort und vertrauliche Orte nie. */
 export function placeShowsCoordinates(p: Place): boolean {
   return p.kind !== 'home' && !p.private && p.lat !== null && p.lon !== null
