@@ -97,18 +97,20 @@ def _route_counts(base: str, route: str, status: str = "200") -> dict[str, int] 
 
 
 def _settled_counts(base: str, route: str, expected_total: int) -> dict[str, int]:
-    """Zählstand je Worker, sobald die Schnappschüsse (METRICS_PUSH_S) `expected_total` erreichen (max. 10 s)."""
-    deadline = time.monotonic() + 15
-    last: dict[str, int] = {}
+    """Zählstand je Worker, sobald die Schnappschüsse (METRICS_PUSH_S) `expected_total` erreichen UND sich über
+    zwei Abfragen im Abstand > METRICS_PUSH_S nicht mehr ändern (ein Worker kann seinen Stand später melden als
+    der andere); max. 20 s."""
+    deadline = time.monotonic() + 20
+    last: dict[str, int] | None = None
     while True:
         counts = _route_counts(base, route)
         if counts is not None:
-            last = counts
-            if sum(counts.values()) >= expected_total:
+            if counts == last and sum(counts.values()) >= expected_total:
                 return counts
+            last = counts
         if time.monotonic() > deadline:
-            return last
-        time.sleep(0.5)   # nicht zu dicht abfragen (eigene Rate-Limits auf /metrics)
+            return last or {}
+        time.sleep(1.5)   # > METRICS_PUSH_S, nicht zu dicht (eigene Rate-Limits auf /metrics)
 
 
 def test_rate_limit_across_workers(server):
@@ -116,13 +118,11 @@ def test_rate_limit_across_workers(server):
     bei ungünstiger Verteilung (alle Anfragen bei einem Worker) wäre die Aussage leer: dann mit neuer IP (frischem
     Kontingent) wiederholen, bis beide Worker beteiligt waren (Review S19, Flake)."""
     base = server["base"]
-    total = sum(_settled_counts(base, "/auth/config", 0).values())
     for attempt in range(1, 9):
-        before = _settled_counts(base, "/auth/config", total)
+        before = _settled_counts(base, "/auth/config", 0)
         codes = [_get(f"{base}/auth/config", f"198.18.1.{attempt}").status_code for _ in range(24)]
         assert codes.count(200) == 10 and codes.count(429) == 14, codes
-        total += 10
-        after = _settled_counts(base, "/auth/config", total)
+        after = _settled_counts(base, "/auth/config", sum(before.values()) + 10)
         delta = {w: after.get(w, 0) - before.get(w, 0) for w in after}
         assert sum(delta.values()) == 10, (before, after)
         if len([n for n in delta.values() if n > 0]) == 2:          # beide Worker beteiligt
