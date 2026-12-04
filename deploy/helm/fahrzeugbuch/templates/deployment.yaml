@@ -139,6 +139,7 @@ spec:
               mountPath: /config
               readOnly: true
             {{- end }}
+            {{- include "fahrzeugbuch.dbCaVolumeMount" . | nindent 12 }}
             {{- with $v.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -170,6 +171,7 @@ spec:
           configMap:
             name: {{ $full }}-checklists
         {{- end }}
+        {{- include "fahrzeugbuch.dbCaVolume" . | nindent 8 }}
         {{- with $v.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

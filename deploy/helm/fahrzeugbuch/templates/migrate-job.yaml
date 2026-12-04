@@ -117,6 +117,10 @@ spec:
               mountPath: /run/secrets/fahrzeugbuch-migrate
               readOnly: true
             {{- end }}
+            {{- include "fahrzeugbuch.dbCaVolumeMount" . | nindent 12 }}
+            {{- with $v.migration.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -127,6 +131,10 @@ spec:
             defaultMode: 0440
             sources:
               {{- include "fahrzeugbuch.secretSources" $sargs | trim | nindent 14 }}
+        {{- end }}
+        {{- include "fahrzeugbuch.dbCaVolume" . | nindent 8 }}
+        {{- with $v.migration.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with $v.nodeSelector }}
       nodeSelector:

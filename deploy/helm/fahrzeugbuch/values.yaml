@@ -192,6 +192,13 @@ database:
   name: fahrzeugbuch
   # disable | allow | prefer | require | verify-ca | verify-full
   sslmode: prefer
+  # CA für verify-ca/verify-full (z. B. Kopie des CloudNativePG-Secrets <cluster>-ca). Wird in API-Pods UND
+  # Migrations-Job unter mountPath eingehängt; die URLs erhalten sslrootcert=<mountPath>/<key>.
+  # Bei verify-full muss host (bzw. migrationHost) zum Zertifikat passen, z. B. pg-main-rw.postgres.svc.
+  tls:
+    caSecret: ""
+    caKey: ca.crt
+    mountPath: /etc/fahrzeugbuch/db-ca
   driver: postgresql+psycopg
   # weitere Verbindungsparameter, z. B. {connect_timeout: "5"}
   extraParams: {}
@@ -322,6 +329,9 @@ migration:
     limits:
       cpu: "1"
       memory: 384Mi
+  # zusätzliche Volumes nur für den Migrations-Job (die DB-CA aus database.tls wird automatisch eingehängt)
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # ------------------------------------------------------------------------------------------------
 # Pod / Container
@@ -395,6 +405,7 @@ tolerations: []
 affinity: {}
 # leer → weiche Verteilung über Knoten und Zonen (ScheduleAnyway)
 topologySpreadConstraints: []
+# zusätzliche Volumes für die API-Pods (für den Migrations-Job: migration.extraVolumes/extraVolumeMounts)
 extraVolumes: []
 extraVolumeMounts: []
 
@@ -415,7 +426,8 @@ ingress:
     # nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
     # nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
     # nginx.ingress.kubernetes.io/proxy-request-buffering: "on"
-    # Traefik: Body-Limit über ingress.traefikMiddleware, TLS über den Entrypoint
+    # Traefik: Body-Limit über ingress.traefikMiddleware, TLS über den Entrypoint (websecure); endet TLS vor dem
+    # Cluster (z. B. an Caddy/Reverse-Proxy), stattdessen Entrypoint web und router.tls weglassen
     # traefik.ingress.kubernetes.io/router.entrypoints: websecure
     # traefik.ingress.kubernetes.io/router.tls: "true"
     # cert-manager:
@@ -428,7 +440,9 @@ ingress:
   tls: []
   #  - secretName: fahrzeugbuch-tls
   #    hosts: [fahrzeugbuch.example.org]
-  # Traefik-Middleware (traefik.io/v1alpha1) mit Body-Limit; wird automatisch am Ingress referenziert
+  # Traefik-Middleware (traefik.io/v1alpha1) mit Body-Limit; wird automatisch am Ingress referenziert.
+  # Eigene Middlewares in annotations["traefik.ingress.kubernetes.io/router.middlewares"] bleiben erhalten:
+  # die Body-Middleware wird vorne angehängt (kommagetrennt).
   traefikMiddleware:
     enabled: false
     maxRequestBodyBytes: 8388608

@@ -16,6 +16,11 @@
 {{- end }}
 {{- end }}
 
+{{/* ---- DB-TLS: verify-ca/verify-full brauchen eine CA (database.tls.caSecret oder extraParams.sslrootcert) ---- */}}
+{{- if and (has (toString $v.database.sslmode) (list "verify-ca" "verify-full")) (not $v.database.tls.caSecret) (not (hasKey $v.database.extraParams "sslrootcert")) }}
+{{- fail (printf "database.sslmode=%s braucht eine CA: database.tls.caSecret (Secret mit %s, z. B. Kopie von <cluster>-ca) setzen – sonst schlagen API und Migrations-Job beim Verbinden fehl." $v.database.sslmode (default "ca.crt" $v.database.tls.caKey)) }}
+{{- end }}
+
 {{/* ---- NetworkPolicy (Standard an): Ziele für DB und Issuer Pflicht ---- */}}
 {{- if $v.networkPolicy.enabled }}
 {{- $e := $v.networkPolicy.egress }}
