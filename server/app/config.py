@@ -28,8 +28,16 @@ class ConfigError(RuntimeError):
     pass
 
 
+# Stand vor dem ersten Laden (für `child_environ`): geladene Namen und URLs vor dem Einsetzen der Passwörter
+_LOADED_FROM_FILES: set[str] = set()
+_URLS_BEFORE_INJECT: dict[str, str | None] = {}
+_URL_NAMES = ("DATABASE_URL", "MIGRATION_DATABASE_URL", "REDIS_URL")
+
+
 def load_secret_files(environ=os.environ) -> list[str]:
     """`<NAME>_FILE` → `<NAME>`; liefert die gesetzten Namen (nie Werte)."""
+    if environ is os.environ and not _URLS_BEFORE_INJECT:
+        _URLS_BEFORE_INJECT.update({n: environ.get(n) for n in _URL_NAMES})
     loaded = []
     for name in SECRET_NAMES:
         path = environ.get(f"{name}_FILE")
@@ -45,10 +53,29 @@ def load_secret_files(environ=os.environ) -> list[str]:
             raise ConfigError(f"{name}_FILE zu gross")
         environ[name] = raw.decode("utf-8").rstrip("\r\n")
         loaded.append(name)
+    if environ is os.environ:
+        _LOADED_FROM_FILES.update(loaded)
     _inject_password(environ, "DATABASE_URL", "DATABASE_PASSWORD")
     _inject_password(environ, "MIGRATION_DATABASE_URL", "MIGRATION_DATABASE_PASSWORD")
     _inject_password(environ, "REDIS_URL", "REDIS_PASSWORD")
     return loaded
+
+
+def child_environ(environ=os.environ) -> dict[str, str]:
+    """Umgebung für einen neu gestarteten Prozess (uvicorn nach `serve`): aus Dateien geladene Geheimnisse und die
+    URLs mit eingesetztem Passwort wieder entfernen bzw. zurücksetzen. Der Kindprozess lädt `<NAME>_FILE` selbst
+    neu – sonst wären `<NAME>` und `<NAME>_FILE` zugleich gesetzt (Abbruch), und Passwörter stünden unnötig in
+    der Prozessumgebung."""
+    env = dict(environ)
+    for name in _LOADED_FROM_FILES:
+        if env.get(f"{name}_FILE"):
+            env.pop(name, None)
+    for name, before in _URLS_BEFORE_INJECT.items():
+        if before is None:
+            env.pop(name, None)
+        else:
+            env[name] = before
+    return env
 
 
 def _inject_password(environ, url_name: str, password_name: str) -> None:

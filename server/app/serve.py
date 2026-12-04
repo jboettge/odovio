@@ -72,8 +72,9 @@ def prepare(env=os.environ) -> list[str]:
 def main() -> None:
     args = prepare()
     print(f"fahrzeugbuch: uvicorn mit {os.environ['WEB_CONCURRENCY']} Worker(n)", file=sys.stderr, flush=True)
-    # feste Argumente, kein Shell-Aufruf
-    os.execvp(sys.executable, [sys.executable, "-m", "uvicorn", *args])  # nosec B606
+    # feste Argumente, kein Shell-Aufruf; Umgebung ohne die aus *_FILE geladenen Geheimnisse (Worker laden neu)
+    os.execvpe(sys.executable, [sys.executable, "-m", "uvicorn", *args],  # nosec B606
+               config.child_environ())
 
 
 if __name__ == "__main__":
