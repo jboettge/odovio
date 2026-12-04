@@ -1,8 +1,10 @@
 """Vertikale Skalierung ohne externe Dienste: Worker-Zahl/cgroup, Startprüfungen, uvicorn-Argumente, Secrets aus
 Dateien, Health/Ready/Live, /metrics-Zugriff, GZip, CSV-Streaming, PDF-Gleichzeitigkeit, Advisory-Locks (PG)."""
 import inspect
+import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -477,3 +479,32 @@ def test_sigterm_sets_readiness_flag():
     finally:
         signal.signal(signal.SIGTERM, prev)
         main.SHUTTING_DOWN.clear()
+
+
+def test_serve_child_environ_reloads_secret_files(tmp_path):
+    """Regression K3S-Rollout: `serve` lädt *_FILE beim Import von `app`; der per exec gestartete uvicorn-Prozess
+    importiert `app` erneut. Seine Umgebung darf die geladenen Werte nicht enthalten (sonst «… und …_FILE sind beide
+    gesetzt» → CrashLoop), und die URL darf das Passwort nicht schon tragen."""
+    import json
+    import subprocess
+    import sys
+    pw = tmp_path / "db-pw"
+    pw.write_text("geh eim@1\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DATABASE_", "MIGRATION_DATABASE_"))}
+    env.update({"DATABASE_URL": "postgresql+psycopg://app@db.example:5432/fzb?sslmode=verify-full&sslrootcert=%2Fca.crt",
+                "DATABASE_PASSWORD_FILE": str(pw)})
+    server_dir = str(Path(__file__).resolve().parent.parent)
+    parent = subprocess.run(
+        [sys.executable, "-c", "import json, app; from app import config; print(json.dumps(config.child_environ()))"],
+        cwd=server_dir, env=env, capture_output=True, text=True, timeout=60)
+    assert parent.returncode == 0, parent.stderr
+    child_env = json.loads(parent.stdout.strip().splitlines()[-1])
+    assert "DATABASE_PASSWORD" not in child_env
+    assert child_env["DATABASE_PASSWORD_FILE"] == str(pw)
+    assert child_env["DATABASE_URL"] == env["DATABASE_URL"]          # ohne eingesetztes Passwort
+    child = subprocess.run(
+        [sys.executable, "-c", "import os, app; print(os.environ['DATABASE_URL'])"],
+        cwd=server_dir, env=child_env, capture_output=True, text=True, timeout=60)
+    assert child.returncode == 0, child.stderr                         # kein ConfigError beim zweiten Import
+    assert child.stdout.strip() == ("postgresql+psycopg://app:geh%20eim%401@db.example:5432/fzb"
+                                    "?sslmode=verify-full&sslrootcert=%2Fca.crt")
