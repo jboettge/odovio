@@ -78,6 +78,11 @@ Owner-Rolle; die App-Pods erhalten nur die App-Rolle `fahrzeugbuch_app` (`AUTO_M
 Job, Hook-Secret und Hook-ServiceAccount; ein Fehler bricht `helm upgrade` ab, die alten Pods laufen weiter
 (`kubectl logs job/<release>-fahrzeugbuch-migrate`). Argo CD führt die Hooks als PreSync aus.
 Mit PgBouncer: `database.migrationHost` direkt auf die Primary (`<cluster>-rw`).
+App-Rolle: Der Job legt `fahrzeugbuch_app` an und setzt das Passwort nur, wenn die Anmeldung damit scheitert. Ab
+PostgreSQL 16 braucht `ALTER ROLE` die ADMIN OPTION auf die Rolle. Diese fehlt, wenn die Rolle nicht vom Owner angelegt
+wurde oder CloudNativePG die Mitgliedschaft entfernt. Dann die Rolle als CNPG managed role (`managed.roles`, Passwort
+aus eigenem Secret) führen und `database.manageAppRole: false` setzen: Der Job prüft nur noch die Attribute und vergibt
+die GRANTs. Fehlermeldungen enthalten kein SQL und damit kein Passwort.
 `/health/ready` meldet 503, solange das Schema älter als der Stand des Images ist (`migration_pending`) oder
 neuer und nicht als kompatibel markiert (`schema_newer`); ein Valkey-Ausfall macht Pods nicht unbereit
 (200, `"degraded": true` – Rate-Limits dann lokal mit dem Budget-Anteil je Prozess, Sperren je Pod). Der Migrationslauf eines älteren Images

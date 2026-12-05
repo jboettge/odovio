@@ -1,0 +1,155 @@
+{
+  "ifResourceExists": "SKIP",
+  "clients": [
+    {
+      "clientId": "fahrzeugbuch-ios",
+      "name": "odovio iOS",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "ch.odovio:/oauth2redirect"
+      ],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "ch.odovio:/oauth2redirect"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ],
+      "optionalClientScopes": [
+        "offline_access"
+      ]
+    },
+    {
+      "clientId": "fahrzeugbuch-web",
+      "name": "odovio Web",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": true,
+      "rootUrl": "https://www.odovio.ch",
+      "redirectUris": [
+        "https://www.odovio.ch/auth/callback"
+      ],
+      "webOrigins": [
+        "https://www.odovio.ch"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://www.odovio.ch/"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "fahrzeugbuch-admin-api",
+      "name": "odovio Admin-API (Service-Account)",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "frontchannelLogout": false
+    }
+  ],
+  "roles": {
+    "client": {
+      "fahrzeugbuch-ios": [
+        {
+          "name": "fahrzeugbuch-user",
+          "description": "Zugriff auf odovio",
+          "composite": false,
+          "clientRole": true
+        }
+      ]
+    }
+  },
+  "groups": [
+    {
+      "name": "fahrzeugbuch",
+      "path": "/fahrzeugbuch",
+      "clientRoles": {
+        "fahrzeugbuch-ios": [
+          "fahrzeugbuch-user"
+        ]
+      },
+      "subGroups": [
+        {
+          "name": "privat",
+          "path": "/fahrzeugbuch/privat",
+          "subGroups": [
+            {
+              "name": "lesen",
+              "path": "/fahrzeugbuch/privat/lesen",
+              "subGroups": []
+            },
+            {
+              "name": "admin",
+              "path": "/fahrzeugbuch/privat/admin",
+              "subGroups": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-fahrzeugbuch-admin-api",
+      "enabled": true,
+      "serviceAccountClientId": "fahrzeugbuch-admin-api",
+      "clientRoles": {
+        "realm-management": [
+          "view-users",
+          "query-users",
+          "query-groups",
+          "manage-users"
+        ]
+      }
+    }
+  ]
+}

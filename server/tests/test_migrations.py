@@ -280,3 +280,48 @@ def test_migrate_with_non_superuser_owner(monkeypatch):
             c.exec_driver_sql(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
             c.exec_driver_sql(f"DROP ROLE IF EXISTS {app_role}")
             c.exec_driver_sql(f"DROP ROLE IF EXISTS {owner}")
+
+
+def test_app_role_foreign_created_password_unchanged(monkeypatch):
+    """App-Rolle von einem Superuser angelegt (Owner hat keine ADMIN OPTION, PostgreSQL ≥ 16): stimmt das
+    Passwort, läuft die Migration ohne ALTER ROLE durch; weicht es ab, klare Fehlermeldung statt Traceback."""
+    import uuid
+
+    import pytest
+
+    from app import migrate
+    if engine.dialect.name != "postgresql":
+        pytest.skip("nur PostgreSQL")
+    sfx = uuid.uuid4().hex[:8]
+    owner, app_role, db = f"fzbo_{sfx}", f"fzba_{sfx}", f"fzbdb_{sfx}"
+    admin = engine.execution_options(isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        if int(c.exec_driver_sql("SHOW server_version_num").scalar()) < 160000:
+            pytest.skip("ADMIN-OPTION-Regel erst ab PostgreSQL 16")
+        c.exec_driver_sql(f"CREATE ROLE {owner} LOGIN CREATEROLE PASSWORD 'ownerpw'")
+        c.exec_driver_sql(f"CREATE ROLE {app_role} LOGIN PASSWORD 'apppw'")   # nicht vom Owner angelegt
+        c.exec_driver_sql(f"CREATE DATABASE {db} OWNER {owner}")
+    try:
+        base = engine.url.set(database=db)
+        monkeypatch.setenv("MIGRATION_DATABASE_URL",
+                           base.set(username=owner, password="ownerpw").render_as_string(hide_password=False))
+        monkeypatch.delenv("APP_DB_PASSWORD", raising=False)
+        monkeypatch.setenv("DATABASE_URL", base.set(username=app_role, password="apppw")
+                           .render_as_string(hide_password=False))
+        assert migrate.main([]) == 0                               # Passwort stimmt → kein ALTER ROLE
+        monkeypatch.setenv("DATABASE_URL", base.set(username=app_role, password="anders")
+                           .render_as_string(hide_password=False))
+        with pytest.raises(RuntimeError, match="ADMIN OPTION") as err:
+            migrate.main([])
+        assert "anders" not in str(err.value) and "PASSWORD" not in str(err.value)   # kein Passwort im Log
+        monkeypatch.setenv("MANAGE_APP_ROLE", "0")                 # extern verwaltet → nur GRANTs
+        assert migrate.main([]) == 0
+        monkeypatch.setenv("DATABASE_URL", base.set(username=f"{app_role}x", password="x")
+                           .render_as_string(hide_password=False))
+        with pytest.raises(RuntimeError, match="extern anlegen"):
+            migrate.main([])
+    finally:
+        with admin.connect() as c:
+            c.exec_driver_sql(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
+            c.exec_driver_sql(f"DROP ROLE IF EXISTS {app_role}")
+            c.exec_driver_sql(f"DROP ROLE IF EXISTS {owner}")

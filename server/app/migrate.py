@@ -4,7 +4,10 @@ PostgreSQL:
   MIGRATION_DATABASE_URL  Owner-Verbindung (z. B. POSTGRES_USER)  → legt Tabellen/Trigger an
   DATABASE_URL            Laufzeit-Verbindung der API (App-Rolle) → bekommt nur DML-Rechte:
                           revisions/anchors: SELECT, INSERT · übrige: SELECT, INSERT, UPDATE · kein DELETE
-  APP_DB_PASSWORD         Passwort der App-Rolle (Rolle wird angelegt/aktualisiert)
+  APP_DB_PASSWORD         Passwort der App-Rolle (Rolle wird angelegt/aktualisiert; ALTER nur, wenn die Anmeldung
+                          mit diesem Passwort scheitert)
+  MANAGE_APP_ROLE=0       App-Rolle extern verwaltet (z. B. CloudNativePG managed role): kein CREATE/ALTER ROLE,
+                          nur Attributprüfung + GRANTs
 Owner ohne SUPERUSER (nur CREATEROLE, z. B. CloudNativePG) genügt: neue Rolle mit allen Einschränkungen, bestehende
 nur Abweichungen (Login/Passwort); hat sie unzulässige Rechte, die sich nicht entziehen lassen → Fehler.
 Die App-Rolle ist weder Owner noch Superuser → kann Trigger nicht deaktivieren,
@@ -238,7 +241,22 @@ def _create_schema(engine: Engine) -> bool:
     return True
 
 
-def setup_app_role(owner: Engine, role: str, password: str | None) -> None:
+def app_login_ok(url) -> bool:
+    """True, wenn sich die App-Rolle mit diesen Zugangsdaten anmelden kann (dann ist kein Passwort-Update nötig)."""
+    eng = create_engine(url, hide_parameters=True, connect_args={"connect_timeout": 10})
+    try:
+        with eng.connect() as conn:
+            conn.exec_driver_sql("SELECT 1")
+        return True
+    except SQLAlchemyError:
+        return False
+    finally:
+        eng.dispose()
+
+
+def setup_app_role(owner: Engine, role: str, password: str | None, manage: bool = True) -> None:
+    """manage=False (MANAGE_APP_ROLE=0): Rolle wird extern verwaltet (z. B. CloudNativePG managed role) – kein
+    CREATE/ALTER ROLE, nur Prüfung der Attribute und GRANTs."""
     if not ROLE.match(role):
         raise ValueError(f"Ungültiger Rollenname: {role}")
     from psycopg import sql
@@ -256,11 +274,28 @@ def setup_app_role(owner: Engine, role: str, password: str | None) -> None:
             clauses = ([] if attrs[0] else ["LOGIN"]) + [neg for flag, neg in zip(attrs[1:], RESTRICTED,
                                                                                   strict=True) if flag]
         verb = "ALTER" if attrs is not None else "CREATE"
-        if clauses or password or attrs is None:
+        if not manage:
+            if attrs is None:
+                raise RuntimeError(f"App-Rolle {role} fehlt – bei MANAGE_APP_ROLE=0 extern anlegen "
+                                   f"(z. B. CloudNativePG managed role)")
+            if clauses:
+                raise RuntimeError(f"App-Rolle {role} muss extern angepasst werden: {' '.join(clauses)}")
+        elif clauses or password or attrs is None:
             stmt = sql.SQL(verb + " ROLE {} " + " ".join(clauses)).format(sql.Identifier(role))
             if password:
                 stmt = sql.SQL("{} PASSWORD {}").format(stmt, sql.Literal(password))
-            conn.exec_driver_sql(stmt.as_string(raw))
+            try:
+                conn.exec_driver_sql(stmt.as_string(raw))
+            except SQLAlchemyError as e:
+                # Fehlertext OHNE SQL (enthält das Passwort als Literal): nur SQLSTATE + Primärmeldung
+                state = getattr(e.orig, "sqlstate", None)
+                diag = getattr(getattr(e.orig, "diag", None), "message_primary", None) or type(e.orig).__name__
+                hint = ""
+                if state == "42501":  # insufficient_privilege
+                    hint = (f" – der Migrations-Owner braucht CREATEROLE und (ab PostgreSQL 16) ADMIN OPTION auf "
+                            f"die Rolle (als Superuser: GRANT \"{role}\" TO <owner> WITH ADMIN OPTION), oder die "
+                            f"Rolle extern verwalten (MANAGE_APP_ROLE=0 / Chart database.manageAppRole=false)")
+                raise RuntimeError(f"{verb} ROLE {role} fehlgeschlagen [{state}]: {diag}{hint}") from None
         q = f'"{role}"'
         conn.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {q}")
         conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {q}")
@@ -287,7 +322,13 @@ def main(argv: list[str] | None = None) -> int:
     app_url = os.environ.get("DATABASE_URL")
     if owner.dialect.name == "postgresql" and app_url and app_url != owner_url:
         u = make_url(app_url)
-        setup_app_role(owner, u.username, os.environ.get("APP_DB_PASSWORD") or u.password)
+        manage = os.environ.get("MANAGE_APP_ROLE", "1") != "0"
+        password = (os.environ.get("APP_DB_PASSWORD") or u.password) if manage else None
+        if password and app_login_ok(u.set(password=password)):
+            # Passwort stimmt bereits → kein ALTER ROLE … PASSWORD (braucht ab PostgreSQL 16 ADMIN OPTION auf
+            # die Rolle, die ein Owner mit CREATEROLE nur für selbst angelegte Rollen hat).
+            password = None
+        setup_app_role(owner, u.username, password, manage=manage)
         print(f"Schema aktuell, App-Rolle {u.username} eingeschränkt.")
     else:
         print("Schema aktuell (keine separate App-Rolle).")
