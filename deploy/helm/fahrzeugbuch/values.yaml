@@ -104,6 +104,9 @@ config:
   OIDC_ALLOWED_AZP: ""
   OIDC_REQUIRED_ROLE: fahrzeugbuch-user
   TENANT_GROUP_PREFIX: /fahrzeugbuch/
+  # path: /fahrzeugbuch/<t>[/lesen|/admin] · flat (z. B. UCS/LDAP-Gruppen): /fahrzeugbuch-<t>[-lesen|-admin]
+  TENANT_GROUP_STYLE: path
+  TENANT_GROUP_SEPARATOR: "-"
   DEFAULT_TENANT: ""
   # Basis der QR-Einladungslinks «Fahrzeug teilen» ({PUBLIC_URL}/einladung/<token>, nur https)
   PUBLIC_URL: https://www.odovio.ch
@@ -139,6 +142,8 @@ config:
   KC_ADMIN_URL: ""
   KC_ADMIN_REALM: ""
   KC_ADMIN_CLIENT_ID: ""
+  # "1": Mitglieder nur anzeigen, Pflege im Verzeichnis (UCS/LDAP-Gruppen)
+  KC_ADMIN_READONLY: "0"
   # Intelligente Dienste (optional, leer = aus) – bei NetworkPolicy Egress unter networkPolicy.egress.extra freigeben
   OSRM_URL: ""
   PHOTON_URL: ""

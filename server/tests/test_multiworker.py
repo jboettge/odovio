@@ -118,8 +118,11 @@ def test_rate_limit_across_workers(server):
     bei ungünstiger Verteilung (alle Anfragen bei einem Worker) wäre die Aussage leer: dann mit neuer IP (frischem
     Kontingent) wiederholen, bis beide Worker beteiligt waren (Review S19, Flake)."""
     base = server["base"]
+    after: dict[str, int] = {}
     for attempt in range(1, 9):
-        before = _settled_counts(base, "/auth/config", 0)
+        # Ab dem 2. Versuch ist der letzte, bereits stabile Stand die Basis – erneutes Abfragen kann an den
+        # Rate-Limits von /metrics scheitern und lieferte dann {} (Flake: Delta = Gesamtsumme).
+        before = after or _settled_counts(base, "/auth/config", 0)
         codes = [_get(f"{base}/auth/config", f"198.18.1.{attempt}").status_code for _ in range(24)]
         assert codes.count(200) == 10 and codes.count(429) == 14, codes
         after = _settled_counts(base, "/auth/config", sum(before.values()) + 10)

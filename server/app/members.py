@@ -1,7 +1,8 @@
 """Mitglieder eines Mandanten: Keycloak-Gruppen über die Admin-REST-API (optional).
 
 Rollen = Gruppen (Pfad aus TENANT_GROUP_PREFIX):  /fahrzeugbuch/<t> = write, …/<t>/lesen = read,
-…/<t>/admin = admin. Ein Mitglied steht in genau EINER der drei Gruppen (Änderungen entfernen die anderen).
+…/<t>/admin = admin (TENANT_GROUP_STYLE=flat: /fahrzeugbuch-<t>, …-<t>-lesen, …-<t>-admin, siehe app.auth).
+Ein Mitglied steht in genau EINER der drei Gruppen (Änderungen entfernen die anderen).
 
 Env (alle optional; ohne Client-ID/Secret: nur Anzeige der Akteure aus dem Journal, Änderungen → 501):
   KC_ADMIN_URL            Basis-URL von Keycloak, z. B. https://id.j-mb.net (leer → aus OIDC_ISSUER)
@@ -9,6 +10,7 @@ Env (alle optional; ohne Client-ID/Secret: nur Anzeige der Akteure aus dem Journ
   KC_ADMIN_CLIENT_ID      vertraulicher Client mit Service-Account (z. B. fahrzeugbuch-admin-api)
   KC_ADMIN_CLIENT_SECRET  dessen Secret
   KC_ADMIN_TIMEOUT_S      Timeout je Anfrage (Sekunden), Default 5
+  KC_ADMIN_READONLY=1     nur anzeigen, Änderungen → 501 (Mitglieder im Verzeichnis, z. B. UCS, pflegen)
 
 Client-Credentials-Token wird bis kurz vor Ablauf zwischengespeichert. urllib ohne Weiterleitungen, Antwort-
 grösse begrenzt; Gleichzeitigkeit/Circuit-Breaker über geo.Upstream("keycloak").
@@ -37,7 +39,7 @@ from sqlalchemy.orm import Session
 
 from . import models, security
 from .audit import append_revision
-from .auth import ADMIN_SUFFIX, ROLE_RANK, User, group_prefix, higher_role
+from .auth import ROLE_GROUP_SUFFIX, ROLE_RANK, User, higher_role, tenant_group_path
 from .geo import UPSTREAMS, UpstreamBusy, UpstreamError, env_float
 
 log = logging.getLogger("fahrzeugbuch.members")
@@ -47,8 +49,14 @@ PAGE = 100
 MAX_MEMBERS = 2000
 GROUP_TTL_S = 300
 MEMBER_ID = re.compile(r"^[A-Za-z0-9-]{1,36}$")
-ROLE_GROUP_SUFFIX = {"write": None, "read": "lesen", "admin": ADMIN_SUFFIX}
 NOT_CONFIGURED = "Mitgliederverwaltung nicht konfiguriert"
+READONLY = "Mitglieder werden im Verzeichnis (z. B. UCS) verwaltet"
+
+
+def readonly() -> bool:
+    """KC_ADMIN_READONLY=1: Mitglieder nur aus Keycloak anzeigen, keine Änderungen über die App – z. B. bei
+    LDAP-Gruppen (UCS), deren Mitgliedschaft UDM/UMC pflegt (Keycloak schriebe nur memberUid)."""
+    return os.environ.get("KC_ADMIN_READONLY", "0").strip() == "1"
 
 
 def _seg(value: str) -> str:
@@ -271,8 +279,7 @@ def upstream_error(e: Exception) -> HTTPException:
 
 # ---------- Mitglieder ----------
 def role_paths(slug: str) -> dict[str, str]:
-    base = group_prefix() + slug
-    return {role: base if suffix is None else f"{base}/{suffix}" for role, suffix in ROLE_GROUP_SUFFIX.items()}
+    return {role: tenant_group_path(slug, role) for role in ROLE_GROUP_SUFFIX}
 
 
 @dataclass

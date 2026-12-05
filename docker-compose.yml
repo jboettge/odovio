@@ -112,6 +112,8 @@ services:
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       OIDC_REQUIRED_ROLE: ${OIDC_REQUIRED_ROLE:-}
       TENANT_GROUP_PREFIX: ${TENANT_GROUP_PREFIX:-/fahrzeugbuch/}
+      TENANT_GROUP_STYLE: ${TENANT_GROUP_STYLE:-path}
+      TENANT_GROUP_SEPARATOR: ${TENANT_GROUP_SEPARATOR:--}
       DEFAULT_TENANT: ${DEFAULT_TENANT:-}
       # Mitgliederverwaltung über die Keycloak-Admin-API (optional; URL/Realm leer → aus OIDC_ISSUER)
       KC_ADMIN_URL: ${KC_ADMIN_URL:-}
@@ -119,6 +121,7 @@ services:
       KC_ADMIN_CLIENT_ID: ${KC_ADMIN_CLIENT_ID:-}
       KC_ADMIN_CLIENT_SECRET: ${KC_ADMIN_CLIENT_SECRET:-}
       KC_ADMIN_TIMEOUT_S: ${KC_ADMIN_TIMEOUT_S:-5}
+      KC_ADMIN_READONLY: ${KC_ADMIN_READONLY:-0}
       # Pflicht (Revisionssicherheit: signierte Anker + Prüfstand); erzeugen: openssl rand -base64 32
       ANCHOR_SIGNING_KEY: ${ANCHOR_SIGNING_KEY:?ANCHOR_SIGNING_KEY fehlt (openssl rand -base64 32)}
       # alte Public Keys nach Schlüsselwechsel (Base64, kommagetrennt) – alte Anker bleiben prüfbar

@@ -6,12 +6,16 @@ Env:
   OIDC_WEB_CLIENT_ID  Client des Web-Frontends (public, PKCE), Default fahrzeugbuch-web – immer als azp
                       zugelassen; nur dort: Mitgliederverwaltung und Steuerparameter
   OIDC_AUDIENCE       erwartete aud; leer → stattdessen azp == OIDC_CLIENT_ID
-  OIDC_REQUIRED_ROLE  optional: Realm- oder Client-Rolle, die der Benutzer haben muss
+  OIDC_REQUIRED_ROLE  optional: Realm- oder Client-Rolle ODER Gruppe mit vollem Pfad (z. B. /odovio), die der
+                      Benutzer haben muss
 
 Mandanten (aus dem `groups`-Claim, Keycloak-Gruppen mit vollem Pfad):
   TENANT_GROUP_PREFIX /fahrzeugbuch/  →  /fahrzeugbuch/<mandant>        = lesen + schreiben ("write")
                                          /fahrzeugbuch/<mandant>/lesen  = nur lesen ("read")
                                          /fahrzeugbuch/<mandant>/admin  = Verwalter ("admin", inkl. schreiben)
+  TENANT_GROUP_STYLE=flat (z. B. Gruppen aus UCS/LDAP ohne Hierarchie, Keycloak-Mapper preserve.group.inheritance
+  aus): /fahrzeugbuch-<mandant> = write, /fahrzeugbuch-<mandant>-lesen = read, /fahrzeugbuch-<mandant>-admin =
+  admin; Trennzeichen TENANT_GROUP_SEPARATOR (Default "-"), Basis = TENANT_GROUP_PREFIX ohne Schrägstriche.
   Rangfolge admin > write > read (mehrere Gruppen → höchste Rolle).
   Exakt wie die Mitgliederverwaltung (app.members, Review X9): Mandant klein geschrieben (TENANT_SLUG), Suffix
   genau «lesen» bzw. «admin». Andere Gruppen unter dem Präfix (z. B. …/Privat, …/privat/read, zu tief) geben
@@ -206,31 +210,84 @@ class User:
         return (self.name or None) and self.name[:100]
 
 
+ROLE_GROUP_SUFFIX = {"write": None, "read": READ_SUFFIX, "admin": ADMIN_SUFFIX}
+
+
 def group_prefix() -> str:
     return "/" + os.environ.get("TENANT_GROUP_PREFIX", "/fahrzeugbuch/").strip("/") + "/"
 
 
-def tenants_from_claims(claims: dict) -> dict[str, str]:
+def flat_groups() -> bool:
+    """TENANT_GROUP_STYLE=flat: Gruppen auf oberster Ebene, z. B. aus LDAP/UCS ohne Hierarchie."""
+    return os.environ.get("TENANT_GROUP_STYLE", "path").strip().lower() == "flat"
+
+
+def _flat_sep() -> str:
+    return os.environ.get("TENANT_GROUP_SEPARATOR") or "-"
+
+
+def _flat_base() -> str:
+    return "/" + group_prefix().strip("/") + _flat_sep()
+
+
+def group_pattern() -> str:
+    if flat_groups():
+        b, s = _flat_base(), _flat_sep()
+        return f"{b}<mandant>[{s}{READ_SUFFIX}|{s}{ADMIN_SUFFIX}]"
+    return f"{group_prefix()}<mandant>[/{READ_SUFFIX}|/{ADMIN_SUFFIX}]"
+
+
+def tenant_group_path(slug: str, role: str) -> str:
+    """Voller Gruppenpfad für Mandant + Rolle (Gegenstück zu parse_tenant_group)."""
+    suffix = ROLE_GROUP_SUFFIX[role]
+    if flat_groups():
+        return _flat_base() + slug + ("" if suffix is None else _flat_sep() + suffix)
+    base = group_prefix() + slug
+    return base if suffix is None else f"{base}/{suffix}"
+
+
+def parse_tenant_group(group: str) -> tuple[bool, str | None, str | None]:
+    """(gehört zum Präfix, Mandant, Rolle); Rolle None = unter dem Präfix, aber ungültig.
+    flat: /<präfix><sep><mandant>[<sep>lesen|<sep>admin], Suffix hat Vorrang (Mandant «x-admin» gibt es so nicht)."""
+    if flat_groups():
+        base = _flat_base()
+        if not group.startswith(base):
+            return False, None, None
+        rest, sep, role = group[len(base):], _flat_sep(), "write"
+        for r, suffix in (("read", READ_SUFFIX), ("admin", ADMIN_SUFFIX)):
+            if rest.endswith(sep + suffix):
+                rest, role = rest[:-len(sep + suffix)], r
+                break
+        ok = "/" not in rest and TENANT_SLUG.match(rest)
+        return True, (rest if ok else None), (role if ok else None)
     prefix = group_prefix()
+    if not group.startswith(prefix):
+        return False, None, None
+    parts = group[len(prefix):].strip("/").split("/")
+    slug, role = parts[0], None
+    if TENANT_SLUG.match(slug):
+        if len(parts) == 1:
+            role = "write"
+        elif len(parts) == 2 and parts[1] == READ_SUFFIX:
+            role = "read"
+        elif len(parts) == 2 and parts[1] == ADMIN_SUFFIX:
+            role = "admin"
+    return True, (slug if role else None), role
+
+
+def tenants_from_claims(claims: dict) -> dict[str, str]:
     result: dict[str, str] = {}
     for group in claims.get("groups") or []:
-        if not isinstance(group, str) or not group.startswith(prefix):
+        if not isinstance(group, str):
             continue
-        parts = group[len(prefix):].strip("/").split("/")
-        slug = parts[0]
-        role = None
-        if TENANT_SLUG.match(slug):
-            if len(parts) == 1:
-                role = "write"
-            elif len(parts) == 2 and parts[1] == READ_SUFFIX:
-                role = "read"
-            elif len(parts) == 2 and parts[1] == ADMIN_SUFFIX:
-                role = "admin"
+        ours, slug, role = parse_tenant_group(group)
+        if not ours:
+            continue
         if role:
             result[slug] = higher_role(result.get(slug), role)
         else:
             security.event("config_warning", reason=f"Keycloak-Gruppe {group[:120]} ignoriert (erwartet "
-                           f"{prefix}<mandant>[/{READ_SUFFIX}|/{ADMIN_SUFFIX}], Mandant klein)", throttle=3600)
+                           f"{group_pattern()}, Mandant klein)", throttle=3600)
     default = (os.environ.get("DEFAULT_TENANT") or "").lower()
     if default and TENANT_SLUG.match(default):
         result[default] = higher_role(result.get(default), "write")
