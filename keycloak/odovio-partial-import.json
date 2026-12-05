@@ -39,6 +39,14 @@
       ],
       "optionalClientScopes": [
         "offline_access"
+      ],
+      "defaultClientScopes": [
+        "acr",
+        "basic",
+        "email",
+        "profile",
+        "roles",
+        "web-origins"
       ]
     },
     {
@@ -80,7 +88,15 @@
           }
         }
       ],
-      "optionalClientScopes": []
+      "optionalClientScopes": [],
+      "defaultClientScopes": [
+        "acr",
+        "basic",
+        "email",
+        "profile",
+        "roles",
+        "web-origins"
+      ]
     },
     {
       "clientId": "fahrzeugbuch-admin-api",

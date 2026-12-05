@@ -25,5 +25,15 @@ Datei: `odovio-partial-import.json` (Realm-unabhängig, kein Secret enthalten).
 - Weitere Mandanten: Gruppe unter `/fahrzeugbuch` mit Untergruppen `lesen`/`admin` anlegen
   (oder `setup-client.sh` mit `TENANTS=…`)
 
+## Bekannte Fallstricke
+- **Client-Scopes:** Sobald `optionalClientScopes` im Client steht, vergibt Keycloak keine Realm-Default-Scopes mehr.
+  Deshalb stehen `defaultClientScopes` (acr, basic, email, profile, roles, web-origins) explizit in der Datei.
+  Ohne `basic` und `roles` fehlen `sub` und `resource_access`, und die Rollenprüfung schlägt fehl.
+  Bestehende Clients nachträglich korrigieren: Clients → Client scopes → Add client scope (Default).
+  Kein Overwrite-Import, denn der legt die Clients samt Rolle und Gruppen-Zuordnung neu an.
+- **LDAP-Gruppen-Mapper:** Steht ein Gruppen-Mapper im Modus `LDAP_ONLY` mit Groups Path `/`, verwaltet LDAP alle
+  Top-Level-Gruppen. Dann landen `/fahrzeugbuch/…`-Mitgliedschaften nicht im Token, und die App kann keine Mitglieder
+  zuweisen. Abhilfe: eigener Realm für odovio, mit LDAP-Föderation ohne Gruppen-Mapper (oder mit eigenem Groups Path).
+
 Hinweis: `manage-users` erlaubt dem Service-Account Änderungen an allen Benutzern des Realms
 (restriktiver: FGAP v2, siehe `setup-client.sh`).
