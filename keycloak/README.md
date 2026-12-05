@@ -37,3 +37,17 @@ Datei: `odovio-partial-import.json` (Realm-unabhängig, kein Secret enthalten).
 
 Hinweis: `manage-users` erlaubt dem Service-Account Änderungen an allen Benutzern des Realms
 (restriktiver: FGAP v2, siehe `setup-client.sh`).
+
+## Betrieb mit UCS-Gruppen (Realm j-mb, LDAP_ONLY-Gruppen-Mapper)
+Mandanten-Gruppen in UCS anlegen, flach (`preserve.group.inheritance` aus):
+
+| UCS-Gruppe | Zugriff |
+|---|---|
+| `odovio` | Anmeldung erlaubt (`OIDC_REQUIRED_ROLE=/odovio`) |
+| `fahrzeugbuch-<mandant>` | schreiben |
+| `fahrzeugbuch-<mandant>-lesen` | nur lesen |
+| `fahrzeugbuch-<mandant>-admin` | verwalten |
+
+Server: `TENANT_GROUP_STYLE=flat`, `KC_ADMIN_READONLY=1`. Mitglieder werden in UMC gepflegt, denn Keycloak schriebe
+nur `memberUid` und nicht `uniqueMember`. Die App zeigt die Mitglieder nur an.
+Danach sind die lokalen Gruppen `/fahrzeugbuch/…` und die Rollenzuordnung an `/fahrzeugbuch` überflüssig.

@@ -1085,7 +1085,8 @@ def get_activity(access: TenantAccess, db: DB,
 
 
 def _manageable(access: Access) -> bool:
-    return access.role == "admin" and access.user.web and members.config() is not None
+    return (access.role == "admin" and access.user.web and members.config() is not None
+            and not members.readonly())
 
 
 @app.get("/api/t/{tenant}/members", response_model=schemas.MemberList)
@@ -1107,6 +1108,8 @@ def _member_admin(access: Access, db: Session) -> members.KeycloakAdmin:
     kc = members.admin_client()
     if kc is None:
         raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, members.NOT_CONFIGURED)
+    if members.readonly():
+        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, members.READONLY)
     if db.get_bind().dialect.name == "postgresql":
         xact_lock(db, "members", access.tenant.id)
     else:

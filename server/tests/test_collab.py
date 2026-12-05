@@ -509,3 +509,38 @@ def test_member_change_compensated_when_journal_commit_fails(client, kc, monkeyp
     assert client.post(f"{T}/members", json={"user": "treuhand", "role": "read"}, headers=admin_web()).status_code \
         == 201
     assert _membership_acts(client) == ["create"]
+
+
+def test_flat_tenant_groups(client, kc, monkeypatch):
+    """TENANT_GROUP_STYLE=flat (Gruppen aus UCS/LDAP ohne Hierarchie): /fahrzeugbuch-<t>[-lesen|-admin]."""
+    from app.auth import parse_tenant_group, tenants_from_claims
+    monkeypatch.setenv("TENANT_GROUP_STYLE", "flat")
+    assert tenants_from_claims({"groups": [
+        "/fahrzeugbuch-privat-admin", "/fahrzeugbuch-b-re.ch", "/fahrzeugbuch-firma-lesen",
+        "/Domain Users", "/fahrzeugbuch/privat", "/fahrzeugbuch-Gross"]}) == {
+        "privat": "admin", "b-re.ch": "write", "firma": "read"}
+    assert parse_tenant_group("/fahrzeugbuch-x-admin") == (True, "x", "admin")    # Suffix hat Vorrang
+    assert parse_tenant_group("/fahrzeugbuch-a/b") == (True, None, None)
+    monkeypatch.setenv("TENANT_GROUP_SEPARATOR", "_")
+    assert tenants_from_claims({"groups": ["/fahrzeugbuch_privat_lesen"]}) == {"privat": "read"}
+    monkeypatch.delenv("TENANT_GROUP_SEPARATOR")
+
+    # Mitgliederverwaltung legt flache Gruppen auf oberster Ebene an
+    kc.member("/fahrzeugbuch-privat-admin", "user-1")
+    h = web_headers(groups=["/fahrzeugbuch-privat-admin"], sub="user-1")
+    r = client.post(f"{T}/members", json={"user": "anna", "role": "read"}, headers=h)
+    assert r.status_code == 201, r.text
+    assert "/fahrzeugbuch-privat-lesen" in kc.paths_of("user-2")
+    members = {m["id"]: m["role"] for m in client.get(f"{T}/members", headers=h).json()["members"]}
+    assert members == {"user-1": "admin", "user-2": "read"}
+
+
+def test_members_readonly(client, kc, monkeypatch):
+    """KC_ADMIN_READONLY=1: Liste aus Keycloak, aber keine Änderungen (Mitglieder pflegt UCS)."""
+    monkeypatch.setenv("KC_ADMIN_READONLY", "1")
+    new_vehicle(client)
+    r = client.get(f"{T}/members", headers=admin_web()).json()
+    assert r["manageable"] is False and {m["id"] for m in r["members"]} == {"user-1", "user-2"}
+    r = client.post(f"{T}/members", json={"user": "anna", "role": "read"}, headers=admin_web())
+    assert r.status_code == 501 and "Verzeichnis" in r.json()["detail"]
+    assert "PUT" not in kc.calls

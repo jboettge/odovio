@@ -120,6 +120,8 @@ Dienste: `db` (PostgreSQL), `migrate` (einmalig je Deploy: Schema, Trigger, App-
 | `OIDC_REQUIRED_ROLE` | – | `fahrzeugbuch-user` (Realm-/Client-Rolle oder Gruppe); leer = jeder Realm-Benutzer |
 | `OIDC_AUDIENCE` | – | statt `azp` die `aud` prüfen (Audience-Mapper nötig) |
 | `TENANT_GROUP_PREFIX` | – | `/fahrzeugbuch/` |
+| `TENANT_GROUP_STYLE` | – | `path` (`/fahrzeugbuch/<t>/lesen`) oder `flat` (`/fahrzeugbuch-<t>-lesen`, z. B. UCS/LDAP-Gruppen) |
+| `TENANT_GROUP_SEPARATOR` | – | Trennzeichen für `flat`, Default `-` |
 | `DEFAULT_TENANT` | – | Mandant für alle berechtigten Benutzer (Einzelbetrieb ohne Gruppen) |
 | `API_PORT` | – | `8085` |
 
