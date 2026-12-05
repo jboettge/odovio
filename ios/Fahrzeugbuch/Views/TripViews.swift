@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Ziele aus der Fahrtenliste (als Sheet mit eigenem NavigationStack).
 enum TripRoute: String, Identifiable {
-    case review, gaps, close, reports, places, customers, rules, taxParams
+    case review, runningTrip, gaps, close, reports, places, customers, rules, taxParams
     var id: String { rawValue }
 }
 
@@ -109,6 +109,8 @@ struct TripsListView: View {
         let list = filtered(all)
         let days = TripDay.group(list)
         List {
+            // Laufende Fahrt oben: führt zu ihrer Seite in «Fahrten bestätigen» (Kilometerstand eintragen, beenden)
+            RunningTripLink(vehicle: vehicle) { route = .runningTrip }
             if reviewCount > 0 || !gaps.isEmpty {
                 Section {
                     TripStatusCards(reviewCount: reviewCount, gaps: gaps,
@@ -281,6 +283,7 @@ struct TripsListView: View {
     private func routeView(_ r: TripRoute) -> some View {
         switch r {
         case .review: TripReviewView(vehicle: vehicle)
+        case .runningTrip: TripReviewView(vehicle: vehicle, focusRunning: true)
         case .gaps: GapListView(vehicle: vehicle)
         case .close: MonthCloseView(vehicle: vehicle)
         case .reports: TripReportsView(vehicle: vehicle)

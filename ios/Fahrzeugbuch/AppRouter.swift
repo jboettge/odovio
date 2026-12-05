@@ -17,6 +17,8 @@ final class AppRouter {
         case addTrip(vehicleId: String?)
         /// Fahrten bestätigen
         case review(vehicleId: String?)
+        /// Fahrten bestätigen auf der Seite der laufenden Fahrt (Kilometerstand Ende eintragen, beenden)
+        case finishTrip(vehicleId: String?)
     }
 
     var pending: AppRoute?

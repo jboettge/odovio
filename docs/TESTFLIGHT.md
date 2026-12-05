@@ -241,6 +241,45 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   Fahrzeug: fremde Fahrten erscheinen nicht im Review und bleiben unverändert. VoiceOver: Positionsangabe mit
   nach oben/unten wischen wechselt die Fahrt.
 
+## Laufende Fahrt mit Kilometerstand beenden (Wunsch nach TestFlight 0.3.3)
+
+- **Sichtbar:** Eine laufende Fahrt erscheint in «Fahrten bestätigen» als letzte Seite (chronologisch an ihrer
+  Stelle): «Fahrt läuft seit 14:02 · 12,4 km (live)», Fahrzeug, Dauer, Quelle (automatisch/manuell),
+  Kilometerstand Beginn (abgelesen bzw. «ca.» = Vorschlag aus einer geschätzten Fahrt). In der Fahrtenliste des
+  Fahrzeugs führt die Zeile «Fahrt läuft …» ganz oben direkt dorthin; die Mitteilung «Fahrt beenden?» hat neu die
+  Aktion «Mit km-Stand beenden …» (Tippen öffnet ebenfalls diese Seite). Live-Distanz und Dauer laufen mit.
+- **Beenden mit Stand:** Feld «Kilometerstand Ende» (Platzhalter/Hinweis «Schätzung: ca. Beginn + GPS» – nur
+  Vorschlag, nie als abgelesen übernommen), «Fahrt beenden». Ablauf (`TripCoordinator.finishRunningTrip`,
+  `RunningTripEnd`): Stand vor dem Stopp für die Fahrt-ID registrieren → `stop()` → der Abschluss speichert den
+  Entwurf und wendet den Stand **im selben Schritt** auf genau diesen Entwurf an (`kmEstimated = false`, km-Beginn
+  wie «OK» im Review: rückwärts aus der Eingabe, an den Stand davor angeglichen bzw. bei Konflikt aus der
+  Vorwärtskette) – Mitteilung und Anreicherung gehen schon vom abgelesenen Stand aus. Danach wird die Seite zur
+  Karte des Entwurfs (Kategorie wählen, OK); frühere offene Fahrten erhalten den Rückwärtsvorschlag ab dieser
+  Fahrt. Ohne Eingabe: Fahrt endet wie bisher mit geschätzten km.
+- **Prüfung:** Stand < Beginn → «Kleiner als der Kilometerstand Beginn …», Knopf gesperrt. Abweichung zur
+  GPS-Distanz (über max(1,5 × GPS, GPS + 10 km) bzw. unter 0,7 × GPS − 2 km; ohne GPS über 1’000 km) nur als
+  Hinweis.
+- **Rennen:** Endet die Fahrt während der Eingabe automatisch (Stopp-Erkennung, Trennen, CarPlay/Siri), wartet die
+  Seite auf genau diesen Entwurf (Fahrt-ID): eine vollständige, plausible Eingabe wird als abgelesen gespeichert,
+  sonst ins Feld der Karte übernommen (Hinweis «automatisch beendet … bitte prüfen»). Tippt man «Fahrt beenden»,
+  während der Abschluss schon läuft, wird gewartet bzw. der gespeicherte Entwurf ergänzt – nie eine zweite Fahrt.
+  Anwenden ist idempotent; ein anderer, bereits abgelesener Stand wird nie überschrieben. Teilung an einer Lücke:
+  die Eingabe wandert zur weiterlaufenden Fahrt.
+- **Verworfen (zu kurz, nur Automatik):** Seite «Fahrt verworfen» mit Erklärung; die Eingabe bleibt und lässt sich
+  «Als Kilometerstand speichern» (km-Stand von heute).
+- Gilt für manuell, automatisch und über CarPlay gestartete Fahrten und für geteilte Fahrzeuge (eigene Fahrt im
+  Fahrzeugbuch des Eigentümers; die Seite erscheint nur im Fahrzeugbuch der Aufzeichnung). Fremde Fahrten nie.
+  Entscheid: kein «Beenden und bestätigen» auf der laufenden Seite – die Kategorie wird auf der Karte direkt danach
+  gewählt (ein sofortiges Bestätigen würde die Anreicherung mit Adressen/Strassendistanz verwerfen).
+- Gerätetest (Lokal- und Servermodus): manuell starten, kurz fahren, Fahrtenliste → «Fahrt läuft …» → Seite mit
+  Live-km; Stand < Beginn eintippen (Fehler), dann Tacho eintragen → «Fahrt beenden» → Karte zeigt «km-Stand Ende …
+  als abgelesen gespeichert», km-Bereich ohne «ca.»; Review der früheren offenen Fahrt zeigt den Rückwärtsvorschlag.
+  Rennen: Automatik-Fahrt, Stand eintippen und Auto trennen/abschliessen (≥ 2 min warten) → Stand ist im Entwurf
+  (bzw. im Feld der Karte mit Hinweis). Gegenprobe kurze Automatik-Fahrt (< 0,3 km) → «Fahrt verworfen», «Als
+  Kilometerstand speichern». Mitteilung «Fahrt beenden?» (10 min Stillstand, manuelle Fahrt) → «Mit km-Stand
+  beenden …» öffnet die Seite. Geteiltes Fahrzeug: im Fahrzeugbuch des Eigentümers dasselbe; im eigenen
+  Fahrzeugbuch erscheint die Fahrt nicht.
+
 ## Fahrzeug teilen (Servermodus, docs/FAHRZEUG-TEILEN.md)
 
 - **Teilen (Verwalter):** Fahrzeug › Menü (Teilen-Symbol) › «Teilen …»: Rolle («Bearbeiten»/«Nur lesen»),

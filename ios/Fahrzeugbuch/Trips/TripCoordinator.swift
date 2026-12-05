@@ -36,6 +36,17 @@ final class TripCoordinator {
     private(set) var isFinishing = false
     /// Manuelle Fahrt steht seit 10 min still → UI zeigt „Fahrt beenden?“ (zusätzlich Mitteilung)
     private(set) var stopSuggested = false
+    /// Mandant (Fahrzeugbuch) der laufenden Aufzeichnung – beim geteilten Fahrzeug das des Eigentümers
+    private(set) var recordingTenant: String?
+    /// Abschluss je Fahrt-ID (gespeichert, verworfen …) – Seite der eben beendeten Fahrt in «Fahrten bestätigen»
+    private(set) var finishOutcomes: [String: RunningTripEnd.FinishState] = [:]
+
+    /// Fahrt-ID der laufenden Aufzeichnung = ID ihres späteren Entwurfs (`TripIdentity`)
+    var recordingTripId: String? {
+        guard isRecording, let tenant = recordingTenant, let vehicleId = recordingVehicleId,
+              let startedAt = recordingStartedAt else { return nil }
+        return TripIdentity.tripId(tenant: tenant, vehicleId: vehicleId, startedAt: startedAt)
+    }
 
     /// Automatische Fahrterkennung (Default aus). Einschalten fragt fehlende Berechtigungen selbst an
     /// (Standort „Beim Verwenden“ → „Immer“, Bewegung & Fitness, Mitteilungen).
@@ -129,6 +140,10 @@ final class TripCoordinator {
     @ObservationIgnored private var finishJobs: [String: FinishJob] = [:]
     @ObservationIgnored private var finishWaiters: [String: [CheckedContinuation<Trip?, Never>]] = [:]
     @ObservationIgnored private var finishRunner: Task<Void, Never>?
+    /// Abgelesener Kilometerstand Ende je Fahrt-ID («Fahrt beenden» mit Eingabe), angewendet beim Speichern des Entwurfs
+    @ObservationIgnored private var pendingEndKm: [String: RunningTripEnd.Pending] = [:]
+    /// Ergebnis des Anwendens im Abschluss (abgeholt von `finishRunningTrip`)
+    @ObservationIgnored private var endKmResults: [String: RunningTripEnd.Applied] = [:]
     /// Anreicherung gespeicherter Entwürfe (Strassendistanz, Adressen, Vorschlag): seriell, älteste zuerst
     @ObservationIgnored private var enrichQueue = FinishQueue()
     @ObservationIgnored private var enrichJobs: [String: EnrichJob] = [:]
@@ -254,6 +269,7 @@ final class TripCoordinator {
         isRecording = false
         recordingVehicleId = nil
         recordingStartedAt = nil
+        recordingTenant = nil
         recordingPrivate = false
         recordingSource = nil
         liveDistanceKm = 0
@@ -263,6 +279,82 @@ final class TripCoordinator {
                                 + String(format: "%.1f", track.distanceKm) + " km)"
                                 + (parked != nil ? ", zurückgestellt – eine neue Fahrt ist sofort möglich" : ""))
         return await finishRecording(FinishJob(recording: a, track: track, directory: parked))
+    }
+
+    // MARK: Laufende Fahrt mit Kilometerstand beenden
+
+    /// Laufende Fahrt `tripId` des Fahrzeugs (nur im Fahrzeugbuch `tenant`), sonst `nil`.
+    func runningTripId(vehicleId: String, tenant: String) -> String? {
+        guard recordingVehicleId == vehicleId, recordingTenant == tenant else { return nil }
+        return recordingTripId
+    }
+
+    /// Abschluss einer eben beendeten Aufzeichnung (`nil` = unbekannt bzw. läuft noch).
+    func finishState(tripId: String) -> RunningTripEnd.FinishState? {
+        _ = isFinishing   // Beobachtung: ändert sich mit jedem Abschluss
+        if finishQueue.contains(tripId) { return .finishing }
+        return finishOutcomes[tripId]
+    }
+
+    /// Laufende Fahrt beenden und – falls eingegeben – den abgelesenen Kilometerstand Ende in genau ihrem Entwurf
+    /// speichern (Fahrt-ID, `RunningTripEnd`). Wurde die Fahrt inzwischen automatisch beendet (Stopp-Erkennung,
+    /// Trennen), wartet der Aufruf auf diesen Abschluss bzw. ergänzt den gespeicherten Entwurf – nie eine zweite Fahrt.
+    /// - Parameters:
+    ///   - tenant: Fahrzeugbuch der Fahrt (geteiltes Fahrzeug: das des Eigentümers)
+    ///   - endKm: abgelesener Stand Ende; `nil` = nur beenden (km bleiben geschätzt)
+    ///   - fallbackStartKm: angezeigter km-Beginn (nur, falls der Entwurf keinen hat)
+    func finishRunningTrip(tripId: String, tenant: String, endKm: Int?,
+                           fallbackStartKm: Int?) async -> RunningTripEnd.Outcome {
+        #if DEBUG
+        if Demo.isActive { return .failed("Im Demo-Modus nicht verfügbar.") }
+        #endif
+        let route = RunningTripEnd.route(tripId: tripId, recordingTripId: recordingTripId,
+                                         finishing: finishQueue.contains(tripId), outcome: finishOutcomes[tripId])
+        if let endKm {
+            // Vor dem Stopp registrieren: der Abschluss wendet den Stand beim Speichern des Entwurfs an
+            pendingEndKm[tripId] = RunningTripEnd.Pending(km: endKm, fallbackStartKm: fallbackStartKm)
+        }
+        var trip: Trip?
+        switch route {
+        case .stop:
+            DetectionLog.shared.add("Fahrt beendet: «Fahrt beenden» in «Fahrten bestätigen»"
+                                    + (endKm != nil ? " mit abgelesenem Kilometerstand" : ""))
+            trip = await stop()
+        case .awaitDraft:
+            if finishQueue.contains(tripId) {
+                // Gleiche Warteschlange wie `stop()`: fortgesetzt, sobald genau dieser Entwurf gespeichert ist
+                trip = await withCheckedContinuation { (continuation: CheckedContinuation<Trip?, Never>) in
+                    finishWaiters[tripId, default: []].append(continuation)
+                }
+            } else {
+                trip = await resolveStore(tenant)?.trip(id: tripId)
+            }
+        case .saved, .unknown:
+            trip = await resolveStore(tenant)?.trip(id: tripId)
+        case .discarded:
+            trip = nil
+        }
+        let appliedInFinish = endKmResults.removeValue(forKey: tripId)
+        let pending = pendingEndKm.removeValue(forKey: tripId)
+        guard let trip, !trip.deleted else {
+            if route == .discarded || finishOutcomes[tripId] == .discarded { return .discarded }
+            return .failed(lastError ?? "Die Fahrt wurde nicht gespeichert.")
+        }
+        if let appliedInFinish { return RunningTripEnd.outcome(appliedInFinish, tripId: tripId) }
+        guard let pending else { return .ended(tripId: tripId) }
+        // Entwurf ohne angewendeten Stand (Abschluss war schon über diesen Punkt hinaus bzw. früher gespeichert)
+        guard let store = await resolveStore(tenant), store.trip(id: tripId) != nil, store.canWrite else {
+            return .failed("Fahrt gespeichert – sie erscheint beim Öffnen ihres Fahrzeugbuchs. Den Kilometerstand "
+                           + "(\(Fmt.km(pending.km))) dort beim Bestätigen eintragen.")
+        }
+        let result = RunningTripEnd.apply(pending, tripId: tripId, store: store)
+        if result.isApplied {
+            store.flush()
+            if store.isPersistenceBlocked, let saved = store.trip(id: tripId) { tracks.addPending(saved, tenant: tenant) }
+        }
+        DetectionLog.shared.add("Kilometerstand Ende übernommen: " + (result.isApplied ? "ja" : "nein")
+                                + " (Entwurf bereits gespeichert)")
+        return RunningTripEnd.outcome(result, tripId: tripId)
     }
 
     /// Vorschlag für eine (bestehende) Fahrt, Stufen Regel → Kalender → Muster → LLM.
@@ -504,11 +596,15 @@ final class TripCoordinator {
         isRecording = false
         recordingVehicleId = nil
         recordingStartedAt = nil
+        recordingTenant = nil
         recordingPrivate = false
         recordingSource = nil
         liveDistanceKm = 0
         stopSuggested = false
         checkpointedPoints = 0
+        pendingEndKm.removeAll()
+        endKmResults.removeAll()
+        finishOutcomes.removeAll()
         // Offene Abschlüsse/Anreicherungen verwerfen (die Läufer überspringen fehlende Aufträge)
         finishJobs.removeAll()
         enrichJobs.removeAll()
@@ -592,6 +688,7 @@ final class TripCoordinator {
         liveDistanceKm = vehicleId == nil ? 0 : distanceKm
         recordingStartedAt = vehicleId == nil ? nil : startedAt
         recordingSource = vehicleId == nil ? nil : "manual"
+        recordingTenant = vehicleId == nil ? nil : settings?.store?.tenant.slug
     }
     #endif
 
@@ -666,6 +763,7 @@ final class TripCoordinator {
         isRecording = true
         recordingVehicleId = vehicle.id
         recordingStartedAt = now
+        recordingTenant = store.tenant.slug
         recordingPrivate = privateMode
         recordingSource = source
         liveDistanceKm = 0
@@ -766,6 +864,7 @@ final class TripCoordinator {
         isRecording = true
         recordingVehicleId = a.vehicleId
         recordingStartedAt = a.startedAt
+        recordingTenant = a.tenant
         recordingPrivate = a.privateMode
         recordingSource = a.source
         liveDistanceKm = (a.distanceMeters / 10).rounded() / 100
@@ -1348,6 +1447,7 @@ final class TripCoordinator {
                 DetectionLog.shared.add("Abschluss gestartet: Fahrt \(span)")
                 trip = await createDraft(job, id: key)
                 cleanUp(job)
+                recordFinishOutcome(key, saved: trip != nil)
                 DetectionLog.shared.add("Abschluss fertig: Fahrt \(span)"
                                         + (trip == nil ? " (kein Entwurf)" : " – Entwurf gespeichert"))
             }
@@ -1359,6 +1459,13 @@ final class TripCoordinator {
         finishRunner = nil
         isFinishing = false
         endBackgroundWorkIfIdle()
+    }
+
+    /// Abschluss merken (Seite der eben beendeten Fahrt im Review); «verworfen» setzt `createDraft` selbst.
+    private func recordFinishOutcome(_ key: String, saved: Bool) {
+        let discarded = finishOutcomes[key] == .discarded
+        if finishOutcomes.count > 100 { finishOutcomes.removeAll() }   // nur diese Sitzung, klein halten
+        finishOutcomes[key] = saved ? .saved : (discarded ? .discarded : .failed)
     }
 
     /// Zurückgestellte Aufzeichnung entfernen; lag sie noch in `active.json`, diese nur leeren, wenn sie noch
@@ -1399,6 +1506,7 @@ final class TripCoordinator {
                 : "reiner Bewegungsstart ohne Verbindung zum Auto"
             log.add("Fahrt verworfen: zu kurz (\(distanceText); Minimum \(TripKeepRule.minDistanceKm) km, "
                     + "\(Int(TripKeepRule.minDuration)) s; \(why))")
+            finishOutcomes[tripId] = .discarded
             return nil
         case .keepWithoutGPS:
             let minMinutes = Int(TripKeepRule.carConfirmedMinDuration / 60)
@@ -1473,11 +1581,22 @@ final class TripCoordinator {
 
         if let store, store.canWrite {
             store.save(trip, reason: reason)
+            // «Fahrt beenden» mit abgelesenem Kilometerstand: im selben Abschluss in genau diesem Entwurf speichern
+            // (vor Mitteilung und Anreicherung, damit diese vom abgelesenen Stand ausgehen)
+            var endKmApplied = false
+            if let pending = pendingEndKm.removeValue(forKey: tripId) {
+                let result = RunningTripEnd.apply(pending, tripId: tripId, store: store)
+                endKmResults[tripId] = result
+                endKmApplied = result.isApplied
+                let detail = endKmApplied ? "als abgelesen gespeichert"
+                    : "nicht übernommen – " + (result.message ?? "unbekannt")
+                log.add("Kilometerstand Ende \(pending.km) eingegeben: " + detail)
+            }
             store.flush()   // vor dem Ende der Hintergrundzeit sicher auf die Platte
             if store.isPersistenceBlocked {
                 // Mandantendatei gesperrt (Gerät gesperrt) → Fahrt zusätzlich als ausstehend ablegen,
                 // damit sie ein Beenden der App vor dem Entsperren übersteht
-                tracks.addPending(trip, tenant: a.tenant)
+                tracks.addPending(endKmApplied ? (store.trip(id: trip.id) ?? trip) : trip, tenant: a.tenant)
             }
             tracks.save(track, tripId: trip.id, tenant: a.tenant, vehicleId: a.vehicleId,
                         confirmed: trip.status == "confirmed")
