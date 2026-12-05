@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Schnellerfassung direkt aus der Liste/Übersicht (auch aus Quick Actions/Mitteilungen).
 enum QuickEntry: Identifiable {
-    case fuel(Vehicle), odometer(Vehicle), maintenance(Vehicle), trip(Vehicle), review(Vehicle)
+    case fuel(Vehicle), odometer(Vehicle), maintenance(Vehicle), trip(Vehicle), review(Vehicle), finishTrip(Vehicle)
     var id: String {
         switch self {
         case .fuel(let v): "fuel-\(v.id)"
@@ -10,6 +10,7 @@ enum QuickEntry: Identifiable {
         case .maintenance(let v): "maint-\(v.id)"
         case .trip(let v): "trip-\(v.id)"
         case .review(let v): "review-\(v.id)"
+        case .finishTrip(let v): "finish-\(v.id)"
         }
     }
 
@@ -20,6 +21,7 @@ enum QuickEntry: Identifiable {
         case .maintenance(let v): MaintenanceFormView(vehicle: v, maintenance: nil)
         case .trip(let v): TripFormView(vehicle: v, trip: nil)
         case .review(let v): ModalNavigation { TripReviewView(vehicle: v) }
+        case .finishTrip(let v): ModalNavigation { TripReviewView(vehicle: v, focusRunning: true) }
         }
     }
 }
@@ -271,6 +273,8 @@ struct VehicleListView: View {
             if store.canWrite, let v = vehicleForRoute(id) { quick = .trip(v) }
         case .review(let id):
             if let v = vehicleForRoute(id) { quick = .review(v) }
+        case .finishTrip(let id):
+            if let v = vehicleForRoute(id) { quick = .finishTrip(v) }
         }
     }
 }

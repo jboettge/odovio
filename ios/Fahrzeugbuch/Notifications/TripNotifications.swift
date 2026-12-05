@@ -3,7 +3,8 @@ import UserNotifications
 
 /// Mitteilungen des Fahrtenbuchs (U2) und zentraler `UNUserNotificationCenterDelegate`.
 ///
-/// - (a) Manuell gestartete Fahrt steht 10 min still → „Fahrt beenden?“ (Aktion „Beenden“).
+/// - (a) Manuell gestartete Fahrt steht 10 min still → „Fahrt beenden?“ (Aktion „Beenden“; «Mit km-Stand
+///   beenden …» bzw. Tippen öffnet die Seite der laufenden Fahrt zum Eintragen des Kilometerstands).
 /// - (b) Automatisch erkannte Fahrt gespeichert → „18 km erkannt“ mit Aktionen „Geschäftlich“/„Privat“
 ///   (bestätigt mit der Kategorie; Tippen öffnet das Review).
 /// - (c) Wöchentliche Erinnerung (So 18:00) an offene Bestätigungen.
@@ -29,6 +30,8 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     enum Action {
         static let stop = "fzb.action.stop"
+        /// «Mit km-Stand beenden …»: öffnet die Seite der laufenden Fahrt in «Fahrten bestätigen»
+        static let stopWithKm = "fzb.action.stopWithKm"
         static let business = "fzb.action.business"
         static let personal = "fzb.action.private"
     }
@@ -58,12 +61,15 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
         // Nur entsperrt ausführbar (I2): Fahrtende und Kategorie sind steuerrelevant
         let stop = UNNotificationAction(identifier: Action.stop, title: "Fahrt beenden",
                                         options: [.authenticationRequired])
+        // Öffnet die App (Entsperren nötig) – dort Kilometerstand Ende eintragen und beenden
+        let stopWithKm = UNNotificationAction(identifier: Action.stopWithKm, title: "Mit km-Stand beenden …",
+                                              options: [.foreground, .authenticationRequired])
         let business = UNNotificationAction(identifier: Action.business, title: "Geschäftlich",
                                             options: [.authenticationRequired])
         let personal = UNNotificationAction(identifier: Action.personal, title: "Privat",
                                             options: [.authenticationRequired])
         center.setNotificationCategories([
-            UNNotificationCategory(identifier: Category.idle, actions: [stop], intentIdentifiers: [],
+            UNNotificationCategory(identifier: Category.idle, actions: [stop, stopWithKm], intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Fahrt beenden?", options: []),
             UNNotificationCategory(identifier: Category.detected, actions: [business, personal], intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Fahrt erkannt", options: []),
@@ -212,12 +218,21 @@ final class TripNotifications: NSObject, UNUserNotificationCenterDelegate {
         case Action.stop:
             clearIdle()
             _ = await coordinator.stop()
+        case Action.stopWithKm:
+            AppRouter.shared.pending = .finishTrip(vehicleId: coordinator.recordingVehicleId)
         case Action.business:
             if let tripId { await coordinator.classifyFromNotification(tripId: tripId, tenant: tenant, as: .business) }
         case Action.personal:
             if let tripId { await coordinator.classifyFromNotification(tripId: tripId, tenant: tenant, as: .personal) }
         case UNNotificationDefaultActionIdentifier:
-            if category == Category.detected || category == Category.review || category == Category.info {
+            if category == Category.idle {
+                // Tippen auf «Fahrt beenden?»: Seite der laufenden Fahrt (Kilometerstand eintragen)
+                if coordinator.isRecording {
+                    AppRouter.shared.pending = .finishTrip(vehicleId: coordinator.recordingVehicleId)
+                } else {
+                    AppRouter.shared.pending = .review(vehicleId: nil)
+                }
+            } else if category == Category.detected || category == Category.review || category == Category.info {
                 AppRouter.shared.pending = .review(vehicleId: vehicleId)
             }
         default:

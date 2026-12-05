@@ -3,6 +3,9 @@ import SwiftUI
 /// Bestätigen Karte für Karte (Kap. 7): Vorschlag prüfen, Kategorie wählen, Kilometerstand ablesen, bestätigen.
 /// Seitlich wischen (oder Vor/Zurück, VoiceOver: anpassbares Element) wechselt zwischen den offenen Fahrten
 /// (TestFlight 0.3.2). Eingaben gelten je Fahrt und bleiben beim Wischen erhalten.
+/// Eine laufende Fahrt des Fahrzeugs erscheint als letzte Seite («Fahrt läuft seit …», `RunningTripPage`): dort den
+/// Kilometerstand Ende eintragen und die Fahrt beenden – die Seite wird danach zur Karte des Entwurfs (gleiche
+/// Fahrt-ID). Endet die Fahrt während der Eingabe automatisch, wird die Eingabe auf ihren Entwurf angewendet.
 /// Ohne eigenen NavigationStack (wird gepusht oder in `ModalNavigation` gezeigt).
 @MainActor
 struct TripReviewView: View {
@@ -10,6 +13,8 @@ struct TripReviewView: View {
     @Environment(TripCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     let vehicle: Vehicle
+    /// Beim Öffnen die Seite der laufenden Fahrt zeigen (Zeile «Fahrt läuft …», Mitteilung)
+    let focusRunning: Bool
 
     /// Reihenfolge der Karten: chronologisch beim Öffnen, später erkannte Fahrten hinten angehängt
     @State private var queue: [String] = []
@@ -27,9 +32,45 @@ struct TripReviewView: View {
     @State private var editBaseline: Trip?
     /// Bestätigung in einem abgeschlossenen Monat → Begründung
     @State private var reasonTarget: EditTarget<Trip>?
+    /// Laufende Fahrten, deren Seite hier gezeigt wurde (Fahrt-ID, Startreihenfolge)
+    @State private var liveIds: [String] = []
+    /// Eingabe «Kilometerstand Ende» je laufender Fahrt (bis sie auf den Entwurf angewendet bzw. übernommen ist)
+    @State private var liveInput: [String: String] = [:]
+    /// Hinweis je Fahrt nach dem Beenden (Ergebnis, automatisch beendet, verworfen)
+    @State private var liveNotices: [String: ReviewNotice] = [:]
+    /// Beenden bzw. Warten auf den Entwurf läuft (Seite bleibt sichtbar)
+    @State private var endingIds: Set<String> = []
+    /// Geschlossene Seiten eben beendeter Fahrten (verworfen, anderes Fahrzeugbuch)
+    @State private var closedLive: Set<String> = []
+    /// Verworfene Fahrten, deren Eingabe als km-Stand gespeichert wurde
+    @State private var savedReadings: Set<String> = []
 
-    init(vehicle: Vehicle) {
+    init(vehicle: Vehicle, focusRunning: Bool = false) {
         self.vehicle = vehicle
+        self.focusRunning = focusRunning
+    }
+
+    /// Laufende Fahrt dieses Fahrzeugs im geöffneten Fahrzeugbuch (immer die eigene Aufzeichnung dieses Geräts)
+    private var runningId: String? {
+        guard store.canWriteVehicle(vehicle.id) else { return nil }
+        return coordinator.runningTripId(vehicleId: vehicle.id, tenant: store.tenant.slug)
+    }
+
+    /// Seiten: offene Fahrten, danach die laufende bzw. eben beendete(n) Fahrt(en)
+    private func pageIds(running: String?) -> [String] {
+        var live = liveIds
+        if let running { live.append(running) }
+        return ReviewPager.pages(open: openIds, live: live) { id in
+            livePageVisible(id, running: running)
+        }
+    }
+
+    /// Seite einer laufenden bzw. eben beendeten Fahrt zeigen?
+    private func livePageVisible(_ id: String, running: String?) -> Bool {
+        if id == running { return true }
+        if let t = store.trip(id: id) { return !t.deleted && t.needsReview && !store.isForeign(t) }
+        if closedLive.contains(id) { return false }
+        return endingIds.contains(id) || coordinator.finishState(tripId: id) != nil
     }
 
     /// Noch offene Fahrten der Warteschlange (bestätigte/stornierte fallen weg)
@@ -60,7 +101,8 @@ struct TripReviewView: View {
     }
 
     var body: some View {
-        let ids = openIds
+        let running = runningId
+        let ids = pageIds(running: running)
         let storeIds = store.reviewTrips(for: vehicle.id).map(\.id)
         let proposals = store.kmBackwardProposals(for: vehicle.id)
         let commutes = commuteIds(ids)
@@ -81,7 +123,7 @@ struct TripReviewView: View {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 0) {
                             ForEach(ids, id: \.self) { id in
-                                page(id, proposal: proposals[id], commutes: commutes)
+                                page(id, running: running, proposal: proposals[id], commutes: commutes)
                                     .containerRelativeFrame([.horizontal, .vertical])
                             }
                         }
@@ -102,6 +144,7 @@ struct TripReviewView: View {
         .onChange(of: storeIds) { _, newIds in appendNew(newIds) }
         .onChange(of: ids) { old, new in reposition(old: old, new: new) }
         .onChange(of: currentId) { _, _ in endEditing() }
+        .onChange(of: running) { old, new in runningChanged(from: old, to: new) }
         .sheet(item: $edit, onDismiss: editDismissed) { target in
             TripFormView(vehicle: vehicle, trip: target.value)
         }
@@ -186,10 +229,17 @@ struct TripReviewView: View {
     // MARK: Karte
 
     @ViewBuilder
-    private func page(_ id: String, proposal: KmChain.Proposal?, commutes: [String]) -> some View {
-        if let t = store.trip(id: id) {
+    private func page(_ id: String, running: String?, proposal: KmChain.Proposal?, commutes: [String]) -> some View {
+        if id == running {
+            RunningTripPage(vehicle: vehicle, input: liveBinding(id), ending: endingIds.contains(id)) { startKm in
+                endRunning(id, startKm: startKm)
+            }
+        } else if let t = store.trip(id: id) {
             ScrollView {
                 VStack(spacing: 16) {
+                    if let notice = liveNotices[id] {
+                        noticeBox(notice)
+                    }
                     card(t)
                     if t.kmEstimated && store.canWrite {
                         odometerPrompt(t, proposal: proposal)
@@ -210,7 +260,7 @@ struct TripReviewView: View {
                 .padding()
             }
         } else {
-            Color.clear
+            endedPage(id)
         }
     }
 
@@ -592,7 +642,9 @@ struct TripReviewView: View {
         guard !started else { return }
         started = true
         queue = store.reviewTrips(for: vehicle.id).map(\.id)
-        currentId = queue.first
+        let running = runningId
+        if let running { liveIds = [running] }
+        currentId = (focusRunning ? running : nil) ?? queue.first ?? running
     }
 
     /// Inzwischen erkannte Fahrten hinten anhängen (Reihenfolge der übrigen Karten bleibt).
@@ -688,6 +740,219 @@ struct TripReviewView: View {
         drafts[t.id] = fresh
     }
 
+    // MARK: Laufende Fahrt beenden
+
+    private func liveBinding(_ id: String) -> Binding<String> {
+        Binding(get: { liveInput[id] ?? "" }, set: { liveInput[id] = $0 })
+    }
+
+    /// «Fahrt beenden» auf der Seite der laufenden Fahrt (mit oder ohne Kilometerstand Ende).
+    private func endRunning(_ id: String, startKm: Int?) {
+        endEditing()
+        guard !endingIds.contains(id) else { return }
+        let text = liveInput[id] ?? ""
+        let km: Int? = text.trimmed.isEmpty ? nil : text.asInt
+        let tenant = store.tenant.slug
+        endingIds.insert(id)   // vor dem Stopp: das Ende gilt nicht als «automatisch»
+        Task {
+            let outcome = await coordinator.finishRunningTrip(tripId: id, tenant: tenant, endKm: km,
+                                                              fallbackStartKm: startKm)
+            endingIds.remove(id)
+            show(outcome, id: id, input: text, automatic: false)
+        }
+    }
+
+    /// Laufende Fahrt gewechselt: neue Seite merken; an einer Lücke geteilt → Eingabe gilt der weiterlaufenden
+    /// Fahrt; automatisch beendet (Stopp-Erkennung, Trennen) → Eingabe auf den Entwurf anwenden.
+    private func runningChanged(from old: String?, to new: String?) {
+        if let new, !liveIds.contains(new) { liveIds.append(new) }
+        guard let old, old != new else { return }
+        if let new {
+            if let text = liveInput.removeValue(forKey: old) { liveInput[new] = text }
+            if currentId == old { currentId = new }
+            return
+        }
+        guard !endingIds.contains(old) else { return }   // «Fahrt beenden» dieser Seite läuft
+        let text = liveInput[old] ?? ""
+        guard !text.trimmed.isEmpty else {
+            liveInput[old] = nil
+            return
+        }
+        endingIds.insert(old)
+        let tenant = store.tenant.slug
+        Task { await autoEnded(old, input: text, tenant: tenant) }
+    }
+
+    /// Fahrt endete während der Eingabe automatisch: auf ihren Entwurf warten (Fahrt-ID), einen gültigen, plausiblen
+    /// Stand als abgelesen speichern, sonst ins Feld der Karte übernehmen – die Eingabe geht nie verloren.
+    private func autoEnded(_ id: String, input: String, tenant: String) async {
+        let first = await coordinator.finishRunningTrip(tripId: id, tenant: tenant, endKm: nil, fallbackStartKm: nil)
+        guard case .ended = first else {
+            endingIds.remove(id)
+            show(first, id: id, input: input, automatic: true)
+            return
+        }
+        guard let t = store.trip(id: id) else {
+            endingIds.remove(id)
+            liveNotices[id] = ReviewNotice(text: "Die Fahrt wurde automatisch beendet und gespeichert, erscheint aber "
+                                           + "in einem anderen Fahrzeugbuch. Den Kilometerstand dort beim Bestätigen "
+                                           + "eintragen.", warning: true)
+            return
+        }
+        switch RunningTripEnd.afterAutoStop(input: input, startKm: t.kmStart, gpsKm: t.distanceGps) {
+        case .apply(let km):
+            let outcome = await coordinator.finishRunningTrip(tripId: id, tenant: tenant, endKm: km,
+                                                              fallbackStartKm: nil)
+            endingIds.remove(id)
+            show(outcome, id: id, input: input, automatic: true)
+        case .prefill(let text):
+            endingIds.remove(id)
+            prefill(id, text)
+            liveNotices[id] = ReviewNotice(text: "Die Fahrt wurde automatisch beendet. Dein eingegebener Kilometerstand "
+                                           + "(\(text.trimmed)) ist unten eingetragen – bitte prüfen und mit OK "
+                                           + "bestätigen.", warning: true)
+        case .nothing:
+            endingIds.remove(id)
+            liveInput[id] = nil
+        }
+    }
+
+    private func show(_ outcome: RunningTripEnd.Outcome, id: String, input: String, automatic: Bool) {
+        let prefix: String = automatic ? "Die Fahrt wurde automatisch beendet. " : "Fahrt beendet. "
+        switch outcome {
+        case .applied(_, let km):
+            liveInput[id] = nil
+            drafts[id] = nil
+            liveNotices[id] = ReviewNotice(text: prefix + "Kilometerstand Ende \(Fmt.km(km)) als abgelesen gespeichert – "
+                                           + "jetzt Kategorie wählen und bestätigen.", warning: false)
+        case .ended:
+            liveInput[id] = nil
+            liveNotices[id] = ReviewNotice(text: prefix + "Kilometerstand ablesen, Kategorie wählen und bestätigen.",
+                                           warning: false)
+        case .notApplied(_, let reason):
+            prefill(id, input)
+            liveNotices[id] = ReviewNotice(text: prefix + reason, warning: true)
+        case .discarded:
+            // Eingabe bleibt (die Seite «Fahrt verworfen» bietet sie als km-Stand an)
+            liveNotices[id] = nil
+        case .failed(let text):
+            liveNotices[id] = ReviewNotice(text: text, warning: true)
+        }
+    }
+
+    /// Eingabe ins Feld «Kilometerstand Ende» der Karte übernehmen (gespeichert erst mit OK).
+    private func prefill(_ id: String, _ input: String) {
+        guard let t = store.trip(id: id), !input.trimmed.isEmpty else { return }
+        liveInput[id] = nil
+        var d = drafts[id] ?? ReviewDraft(trip: t)
+        d.odometerText = input.trimmed
+        drafts[id] = d
+    }
+
+    private func noticeBox(_ n: ReviewNotice) -> some View {
+        let color: Color = n.warning ? .warningText : .successText
+        return Label(n.text, systemImage: n.warning ? "exclamationmark.triangle" : "checkmark.circle")
+            .font(.subheadline)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// Seite einer eben beendeten Fahrt ohne Entwurf in diesem Fahrzeugbuch: wird abgeschlossen, verworfen, anderswo
+    /// gespeichert bzw. nicht gespeichert.
+    @ViewBuilder
+    private func endedPage(_ id: String) -> some View {
+        let state = coordinator.finishState(tripId: id)
+        let enteredKm: Int? = liveInput[id].flatMap { $0.trimmed.isEmpty ? nil : $0.asInt }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let notice = liveNotices[id] {
+                    noticeBox(notice)
+                }
+                if state == .discarded {
+                    discardedBox(id, km: enteredKm)
+                } else if state == .saved || state == .failed {
+                    endedInfoBox(id, saved: state == .saved, km: enteredKm)
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Fahrt wird abgeschlossen …").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                }
+            }
+            .padding()
+        }
+    }
+
+    /// Gespeichert, aber nicht in diesem Fahrzeugbuch bzw. nicht gespeichert.
+    private func endedInfoBox(_ id: String, saved: Bool, km: Int?) -> some View {
+        let text: String = saved ? "Fahrt gespeichert – sie erscheint in ihrem Fahrzeugbuch."
+            : (coordinator.lastError ?? "Die Fahrt wurde nicht gespeichert.")
+        return VStack(alignment: .leading, spacing: 10) {
+            if liveNotices[id] == nil {
+                Label(text, systemImage: "info.circle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let km {
+                Text("Dein eingegebener Kilometerstand: " + Fmt.km(km))
+            }
+            Button("Schliessen") { closedLive.insert(id) }
+                .buttonStyle(.bordered)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// Fahrt verworfen (zu kurz): klare Meldung, Eingabe als km-Stand speichern anbieten.
+    private func discardedBox(_ id: String, km: Int?) -> some View {
+        let minimum = Fmt.kmD(TripKeepRule.minDistanceKm) + " bzw. \(Int(TripKeepRule.minDuration)) Sekunden"
+        let explanation = "Die automatisch erkannte Fahrt war zu kurz (unter " + minimum
+            + ") und wurde nicht gespeichert."
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Fahrt verworfen", systemImage: "xmark.circle")
+                .font(.headline)
+                .foregroundStyle(Color.warningText)
+            Text(explanation)
+                .fixedSize(horizontal: false, vertical: true)
+            if let km {
+                if savedReadings.contains(id) {
+                    Label("Kilometerstand " + Fmt.km(km) + " gespeichert.", systemImage: "checkmark.circle")
+                        .foregroundStyle(Color.successText)
+                } else {
+                    Text("Dein eingegebener Kilometerstand: " + Fmt.km(km))
+                    Button {
+                        saveReading(id, km: km)
+                    } label: {
+                        Label("Als Kilometerstand speichern", systemImage: "gauge.with.dots.needle.67percent")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canWriteVehicle(vehicle.id) || AppMode.isDemo)
+                }
+            }
+            Button("Schliessen") { closedLive.insert(id) }
+                .buttonStyle(.bordered)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func saveReading(_ id: String, km: Int) {
+        let reading = OdometerReading(vehicleId: vehicle.id, date: Date(), km: km,
+                                      note: "Bei Fahrtende abgelesen (Fahrt zu kurz, verworfen)")
+        guard !store.requiresReason(odometer: reading) else {
+            liveNotices[id] = ReviewNotice(text: "Monat abgeschlossen – den Kilometerstand bitte unter "
+                                           + "«Kilometerstände» mit Begründung erfassen.", warning: true)
+            return
+        }
+        store.save(reading)
+        savedReadings.insert(id)
+    }
+
     // MARK: Regelvorschlag
 
     private func offerRule() {
@@ -745,6 +1010,12 @@ extension ReviewDraft {
         purpose = t.purpose ?? t.suggestionPurpose ?? ""
         customerId = t.customerId ?? t.suggestionCustomerId
     }
+}
+
+/// Hinweis auf der Seite einer eben beendeten Fahrt.
+struct ReviewNotice: Equatable {
+    var text: String
+    var warning: Bool
 }
 
 /// km-Stände, die «OK» speichern würde, und der massgebende Rückwärtsvorschlag.
