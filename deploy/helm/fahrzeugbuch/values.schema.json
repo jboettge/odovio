@@ -496,6 +496,9 @@
           "type": "string",
           "minLength": 1
         },
+        "manageAppRole": {
+          "type": "boolean"
+        },
         "ownerPassword": {
           "type": "string"
         },

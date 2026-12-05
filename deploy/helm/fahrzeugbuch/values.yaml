@@ -204,6 +204,11 @@ database:
   extraParams: {}
   ownerUser: fahrzeugbuch
   appUser: fahrzeugbuch_app
+  # true: Migrations-Job legt die App-Rolle an und setzt ihr Passwort (nur wenn die Anmeldung damit scheitert).
+  # false: Rolle extern verwaltet (z. B. CloudNativePG managed role mit eigenem Passwort-Secret) – der Job prüft
+  # nur die Attribute (LOGIN, kein SUPERUSER/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS) und vergibt die GRANTs.
+  # Hintergrund: ab PostgreSQL 16 braucht ALTER ROLE ADMIN OPTION auf die Rolle.
+  manageAppRole: true
   # nur ohne existingSecret (Test/Entwicklung): Passwörter im Klartext in den Values
   ownerPassword: ""
   appPassword: ""
