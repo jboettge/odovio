@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Fahrzeug teilen (QR-Code)
+
+Verwalter können ein einzelnes Fahrzeug mit einer weiteren Person teilen, auch wenn diese nicht Mitglied des Fahrzeugbuchs ist.
+Die Person sieht nur dieses Fahrzeug.
+
+== Was die eingeladene Person sieht
+
+* Fahrten, Tankvorgänge, Wartungen, km-Stände, Belege und Berichte dieses Fahrzeugs.
+* Fahrten anderer Personen nur mit Fahrer, Zeit und km-Ständen; Orte, Zweck und Kunde bleiben verborgen.
+* Eigene Fahrten vollständig. Sie landen im Fahrzeugbuch des Eigentümers.
+
+== Einladung erstellen
+
+Voraussetzung: Rolle *Verwalten* im Fahrzeugbuch.
+
+Web::
+. Fahrzeug öffnen › *Teilen*.
+. Rolle wählen: *Bearbeiten* oder *Lesen*.
+. *Einladung erstellen*. odovio zeigt QR-Code und Link.
+. QR-Code scannen lassen oder den Link senden (*Link kopieren*).
+
+App::
+Fahrzeug › *Teilen* › *QR-Code erstellen* › *Link teilen* oder QR-Code zeigen.
+
+image::web/22-fahrzeug-teilen.png[Fahrzeug teilen mit QR-Code]
+
+[cols="1,1"]
+|===
+a|image::ios/share.png[Teilen in der App,width=280]
+a|image::ios/share-list.png[Freigaben,width=280]
+|===
+
+Eine Einladung ist einmal verwendbar und höchstens 7 Tage gültig.
+Unter *Offene Einladungen* lässt sie sich *widerrufen*.
+
+== Einladung annehmen
+
+. QR-Code mit der Kamera scannen oder den Link öffnen.
+. Mit dem eigenen Konto anmelden (Konto bei beid.j-mb.net nötig).
+. Fahrzeug, Fahrzeugbuch und Rolle prüfen und *Annehmen*.
+
+[cols="2,1"]
+|===
+a|image::web/23-einladung-annehmen.png[Einladung annehmen im Web]
+a|image::ios/invite-preview.png[Einladung annehmen in der App,width=260]
+|===
+
+== Freigabe entziehen
+
+*Teilen › Freigaben › Entziehen*.
+Der Entzug wirkt sofort; bereits erfasste Fahrten bleiben im Fahrzeugbuch.

@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+* xref:index.adoc[Einführung]
+* xref:anmeldung.adoc[Anmelden und Zugriff]
+* xref:fahrzeuge.adoc[Übersicht und Fahrzeuge]
+* xref:fahrten.adoc[Fahrtenbuch]
+** xref:fahrt-erfassen.adoc[Fahrten erfassen]
+** xref:auto-erkennung.adoc[Auto-Erkennung]
+** xref:fahrten-pruefen.adoc[Fahrten prüfen und Lücken]
+* xref:tanken.adoc[Tanken und Belege]
+* xref:wartungen.adoc[Wartungen]
+* xref:kilometerstaende.adoc[Kilometerstände]
+* xref:berichte.adoc[Berichte und Monatsabschluss]
+* xref:teilen.adoc[Fahrzeug teilen (QR-Code)]
+* xref:verwaltung.adoc[Verwaltung]
+* xref:sicherheit.adoc[Revisionssicherheit und Datenschutz]
+* xref:fehlerbehebung.adoc[Fehlerbehebung]

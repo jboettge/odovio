@@ -30,7 +30,7 @@ async function shot(page, name, scheme) {
 }
 
 await mkdir(OUT, { recursive: true })
-const browser = await chromium.launch()
+const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {})
 try {
   for (const scheme of ['light', 'dark']) {
     await fetch(`${BASE}/__mock/reset`, { method: 'POST' })
@@ -98,7 +98,36 @@ try {
     await shot(page, '18-mitglieder', scheme)
     await page.goto(`${BASE}/konto`)
     await shot(page, '19-konto', scheme)
+
+    // Erfassen im Web (Tanken mit Plausibilitätsprüfung)
+    await go('')
+    await page.getByRole('link', { name: 'Tanken erfassen' }).click()
+    const fuel = page.getByRole('dialog', { name: 'Tankvorgang erfassen' })
+    await fuel.getByLabel('Liter').fill('41,5')
+    await fuel.getByLabel('Betrag (CHF)').fill('78.40')
+    await fuel.getByLabel('Tankstelle').fill('Migrol Bern')
+    await shot(page, '21-tanken-erfassen', scheme)
+    await page.keyboard.press('Escape')
+
+    // Fahrzeug teilen: Einladung mit QR-Code (nur Verwalter)
+    await go('')
+    await page.getByRole('button', { name: 'Teilen' }).click()
+    const share = page.getByRole('dialog', { name: 'Skoda Octavia teilen' })
+    await share.getByRole('button', { name: 'Einladung erstellen' }).click()
+    await share.getByRole('img', { name: 'QR-Code der Einladung für Skoda Octavia' }).waitFor()
+    const link = await share.getByLabel('Einladungslink').inputValue()
+    await shot(page, '22-fahrzeug-teilen', scheme)
     await ctx.close()
+
+    // Einladung annehmen (andere Person, ohne Fahrzeugbuch)
+    const ctx3 = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: scheme, locale: 'de-CH', timezoneId: 'Europe/Zurich' })
+    const p3 = await ctx3.newPage()
+    await p3.goto(link)
+    await p3.getByRole('button', { name: 'Anmelden' }).click()
+    await p3.locator('button[data-user="neu"]').click()
+    await p3.getByRole('button', { name: 'Annehmen', exact: true }).waitFor()
+    await shot(p3, '23-einladung-annehmen', scheme)
+    await ctx3.close()
 
     // Leserolle (Treuhand): Privatfahrten maskiert, keine Verwaltung
     const ctx2 = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: scheme, locale: 'de-CH', timezoneId: 'Europe/Zurich' })

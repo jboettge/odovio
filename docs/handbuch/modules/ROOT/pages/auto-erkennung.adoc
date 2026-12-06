@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Auto-Erkennung
+
+Die App kann eine Fahrt automatisch starten und beenden, sobald das iPhone mit dem Auto verbunden ist.
+
+== Einrichten
+
+*Einstellungen › Fahrtenbuch › Auto erkennen über*:
+
+CarPlay:: Verbindung mit CarPlay startet die Fahrt.
+Bluetooth (Autoradio, Freisprecher):: Im Auto mit dem Autoradio verbunden sein und *Aktuell verbundenes Gerät als Auto übernehmen*. Je gelerntem Gerät kann ein Fahrzeug festgelegt werden.
+
+image::ios/car-detection.png[Auto-Erkennung einstellen,width=300]
+
+== Kurzbefehle-Automation (empfohlen)
+
+iOS weckt Apps nicht zuverlässig, wenn sich das Auto verbindet.
+Zuverlässiger ist eine Automation in der App «Kurzbefehle»:
+
+. *Automation › + › Bluetooth* › Auto wählen › *Verbindet* › *Sofort ausführen*.
+. Aktion *Auto verbunden* (odovio) wählen, optional das Fahrzeug festlegen.
+. Zweite Automation: *Bluetooth* › Auto › *Trennt* › *Sofort ausführen* › Aktion *Auto getrennt*.
+
+Mit CarPlay gleich, aber «CarPlay» statt «Bluetooth».
+
+== Erkennungsprotokoll
+
+*Erkennungsprotokoll* zeigt, wann die App eine Verbindung erkannt hat und was daraus wurde.
+Das Protokoll bleibt auf dem iPhone, bis es geteilt wird.
+
+image::ios/detection-log.png[Erkennungsprotokoll,width=300]

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Wartungen
+
+Eine Wartung umfasst Datum, km-Stand, Kosten, Werkstatt, Checkliste, Material und Belege.
+
+* Vorlagen: Service, Reifenwechsel, MFK.
+* Checkliste zum Abhaken.
+* Material aus dem Katalog (Öl, Filter, Reifen …).
+* Nächste Fälligkeit nach km und/oder Datum. Überfällige Wartungen sind markiert; die App erinnert 14 Tage vorher und am Stichtag.
+
+image::web/08-wartungen.png[Wartungen]
+
+[cols="1,1,1"]
+|===
+a|image::ios/maintenance.png[Wartungen,width=220]
+a|image::ios/maintenance-detail.png[Wartung mit Checkliste,width=220]
+a|image::ios/material-picker.png[Material wählen,width=220]
+|===
+
+Den Materialkatalog pflegt die Rolle *Bearbeiten* unter *Stammdaten › Material* bzw. in der App unter *Einstellungen*.
+
+image::ios/catalog.png[Materialkatalog,width=300]

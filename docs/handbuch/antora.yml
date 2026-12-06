@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: odovio
+title: odovio – Handbuch
+version: ~
+start_page: index.adoc
+nav:
+  - modules/ROOT/nav.adoc

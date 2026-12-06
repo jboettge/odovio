@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Fahrten prüfen und Lücken
+
+== Vorschläge bestätigen
+
+Kategorie und Zweck schlägt odovio vor (Regeln, Kalender, frühere Fahrten, optional lokales KI-Modell).
+Vorschläge gelten erst nach Bestätigung.
+Privatfahrten und Koordinaten gehen nie an das KI-Modell.
+
+Offene Fahrten («zu bestätigen») zeigt die App Karte für Karte; *Alle Arbeitswege bestätigen* erledigt gleichartige Fahrten in einem Schritt.
+
+image::ios/trip-review.png[Fahrten prüfen,width=300]
+
+== Lücken
+
+Passt der km-Stand am Beginn einer Fahrt nicht zum Ende der vorherigen, meldet odovio eine Lücke.
+Lücken lassen sich als Fahrt nachtragen oder begründen.
+Abgeglichen wird auch mit Tankvorgängen und km-Ständen.
+
+image::ios/gaps.png[Lücken,width=300]
+
+== Abgelehnte Änderungen
+
+Lehnt der Server eine Änderung ab (z. B. Monat bereits abgeschlossen), steht sie unter *Einstellungen › Abgelehnte Änderungen* mit Grund.
+
+image::ios/rejected.png[Abgelehnte Änderungen,width=300]

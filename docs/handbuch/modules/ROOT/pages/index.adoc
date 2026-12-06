@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= odovio – Handbuch
+:description: Digitales Fahrzeug- und Fahrtenbuch: iOS-App und Web-Oberfläche.
+
+odovio ist ein digitales Fahrzeug- und Fahrtenbuch.
+Es erfasst Fahrten, Tankvorgänge, Wartungen und Kilometerstände revisionssicher und erstellt daraus Berichte für Steuer und Spesen.
+
+[cols="1,3"]
+|===
+|iOS-App |Erfassen unterwegs: Fahrten (auch automatisch), Tanken mit Beleg-Scan, Wartungen, km-Stände.
+|Web-Oberfläche |https://www.odovio.ch[www.odovio.ch]: Auswerten, Monatsabschluss, Berichte, Stammdaten, Mitglieder, Fahrzeug teilen.
+|Server |Speichert die Daten aller Fahrzeugbücher, prüft Rechte und die Hash-Kette.
+|===
+
+image::web/02-dashboard.png[Übersicht in der Web-Oberfläche]
+
+== Betriebsarten der App
+
+Nur auf diesem iPhone::
+Ohne Konto und Server.
+Daten, Berichte und Monatsabschluss bleiben lokal.
+Sicherung per Export/Import.
+Später per Assistent auf einen Server übertragbar.
+
+Mit Server (gemeinsam)::
+Fahrzeugbücher mit mehreren Personen, Rollen, Aktivität, signierte Anker und KI-Vorschläge.
+Voraussetzung für die Web-Oberfläche und für das Teilen von Fahrzeugen.
+
+image::ios/mode-choice.png[Betriebsart wählen,width=300]
+
+== Begriffe
+
+Fahrzeugbuch (Mandant):: Gemeinsamer Datenbestand, z. B. «privat» oder «firma». Daten verschiedener Fahrzeugbücher sind strikt getrennt.
+Rolle:: Pro Fahrzeugbuch *Verwalten*, *Bearbeiten* oder *Lesen*, siehe xref:anmeldung.adoc#rollen[Rollen].
+Freigabe:: Zugriff auf genau ein Fahrzeug eines fremden Fahrzeugbuchs, siehe xref:teilen.adoc[].
+Revision:: Jede Erfassung, Änderung oder Stornierung wird unveränderlich protokolliert, siehe xref:sicherheit.adoc[].
+
+Die App erklärt Begriffe auch unter *Einstellungen › Begriffe erklärt*.
+
+image::ios/glossary.png[Begriffe in der App,width=300]

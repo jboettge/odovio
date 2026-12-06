@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Kilometerstände
+
+Der aktuelle km-Stand eines Fahrzeugs ist das Maximum aus km-Ständen, Tankvorgängen, Wartungen und Fahrten.
+Er bestimmt die km-Fälligkeit von Wartungen.
+
+Zusätzliche Stände erfasst man unter *Kilometerstände*; die App liest den Tacho auf Wunsch per Kamera (*Kilometerstand vom Tacho scannen*).
+
+image::web/09-kilometerstaende.png[Kilometerstände]
+
+image::ios/odometer.png[Kilometerstand erfassen,width=300]

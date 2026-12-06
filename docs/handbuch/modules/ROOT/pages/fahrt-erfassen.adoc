@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Fahrten erfassen
+
+Fahrten werden in der App erfasst.
+
+== Start/Stopp
+
+. In der Fahrzeug-Übersicht *Fahrt starten*.
+. Während der Fahrt zeigt die App die laufende Fahrt mit Dauer und geschätzten km.
+. Beim Anhalten *Kilometerstand eintragen und Fahrt beenden*: Tacho ablesen und eintragen.
+
+Steht das Fahrzeug einige Minuten still, fragt die App: «Fahrt beenden?»
+
+[cols="1,1"]
+|===
+a|image::ios/trips-recording.png[Aufzeichnung läuft,width=280]
+a|image::ios/running-trip.png[Laufende Fahrt beenden,width=280]
+|===
+
+== Kurzbefehle, Siri, CarPlay
+
+* Kurzbefehle «Fahrt starten» und «Fahrt beenden» (auch per Sprachbefehl).
+* In CarPlay erscheint odovio mit Start/Stopp.
+* Für Kurzbefehle, Automatik und CarPlay ein *Standardfahrzeug* wählen (*Einstellungen › Fahrtenbuch*), sonst startet keine Fahrt.
+
+== Manuell nachtragen
+
+*Fahrten › +*: Datum, Zeit, km-Stand Beginn und Ende, Kategorie, Zweck.
+Vorgeschlagene Orte und Zwecke stammen aus Regeln und früheren Fahrten.
+
+== Orte und Regeln
+
+Häufige Orte (Büro, Kunde) und Regeln («Fahrt von Zuhause ins Büro = Arbeitsweg») lernt die App mit.
+Sie lassen sich unter *Einstellungen › Fahrtenbuch* bzw. im Web unter *Stammdaten* pflegen.
+
+[cols="1,1,1"]
+|===
+a|image::ios/places.png[Orte,width=220]
+a|image::ios/rules.png[Regeln,width=220]
+a|image::ios/home-place.png[Wohnort,width=220]
+|===
+
+image::web/15-stammdaten-orte.png[Orte in den Stammdaten]

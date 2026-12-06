@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Anmelden und Zugriff
+
+Die Anmeldung läuft über Keycloak (https://beid.j-mb.net) mit dem Domänenkonto.
+
+== Web-Oberfläche
+
+. https://www.odovio.ch öffnen und *Anmelden* wählen.
+. Bei Keycloak mit dem Konto anmelden.
+. Bei mehreren Fahrzeugbüchern oben links das Fahrzeugbuch wählen.
+
+image::web/01-start.png[Startseite der Web-Oberfläche]
+
+Nach 30 Minuten ohne Aktivität meldet die Web-Oberfläche ab.
+Tokens liegen nur im Browser-Tab (sessionStorage).
+
+== iOS-App
+
+. Beim ersten Start *Mit Server* wählen.
+. Server-Adresse eingeben (`https://www.odovio.ch`) oder den QR-Code des Betreibers scannen.
+. *Mit Keycloak anmelden*.
+
+[cols="1,1"]
+|===
+a|image::ios/onboarding.png[Erster Start,width=280]
+a|image::ios/login.png[Anmeldung,width=280]
+|===
+
+Die App merkt sich Aussteller (Issuer) und Client nach der ersten Anmeldung.
+Meldet sich ein anderes Konto an, löscht die App vorher die lokalen Daten des vorherigen Kontos.
+
+[#rollen]
+== Rollen
+
+[cols="1,3"]
+|===
+|Rolle |Darf
+
+|Verwalten |Alles aus *Bearbeiten*, dazu Mitglieder sehen und Fahrzeuge teilen.
+|Bearbeiten |Einträge erfassen und ändern, Stammdaten und Steuerparameter bearbeiten, Monate abschliessen.
+|Lesen |Alles ansehen, nichts erfassen. Privatfahrten erscheinen ohne Details.
+|===
+
+image::web/20-leserolle-fahrten.png[Fahrten mit Rolle «Lesen»]
+
+[#ucs-gruppen]
+== Zugriff erhalten (UCS-Gruppen)
+
+Zugriff und Rollen kommen aus Gruppen in Univention (UMC, Domäne j-mb.net):
+
+[cols="2,3"]
+|===
+|UCS-Gruppe |Wirkung
+
+|`odovio` |Anmeldung erlaubt
+|`fahrzeugbuch-<name>` |Fahrzeugbuch `<name>`, Rolle *Bearbeiten*
+|`fahrzeugbuch-<name>-lesen` |Fahrzeugbuch `<name>`, Rolle *Lesen*
+|`fahrzeugbuch-<name>-admin` |Fahrzeugbuch `<name>`, Rolle *Verwalten*
+|===
+
+Nach einer Gruppenänderung in UMC:
+
+. In Keycloak (Realm `j-mb`) unter *User federation* den Benutzer-Cache leeren (*Clear user cache*).
+. In odovio ab- und wieder anmelden.
+
+Ohne Gruppe `odovio` meldet odovio «Zugriff verweigert».

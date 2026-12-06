@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Fehlerbehebung
+
+[cols="2,3"]
+|===
+|Meldung |Ursache und Abhilfe
+
+|«Zugriff verweigert» nach der Anmeldung
+|Konto ist nicht in der UCS-Gruppe `odovio`, oder Keycloak kennt die Gruppe noch nicht.
+Gruppe in UMC prüfen, in Keycloak *Clear user cache*, neu anmelden.
+
+|Fahrzeugbuch fehlt
+|Gruppe `fahrzeugbuch-<name>` (bzw. `-lesen`/`-admin`) fehlt. Wie oben.
+
+|«Keycloak meldet: invalid_scope …»
+|Dem Client in Keycloak fehlen Standard-Scopes (acr, basic, email, profile, roles, web-origins). Administrator informieren.
+
+|«Anmeldung nicht gefunden (abgelaufen …)»
+|Anmeldung in einem anderen Tab oder auf einer anderen Adresse begonnen. Auf der Startseite erneut anmelden.
+
+|«Keycloak nicht erreichbar»
+|Netzwerk oder Browser-Erweiterung blockiert beid.j-mb.net. Verbindung prüfen.
+
+|Wolken-Symbol mit Zahl in der App
+|Änderungen warten auf Synchronisierung. Verbindung herstellen oder nach unten ziehen.
+
+|Änderung vom Server abgelehnt
+|*Einstellungen › Abgelehnte Änderungen* zeigt den Grund (z. B. Monat abgeschlossen).
+
+|Fahrt startet nicht automatisch
+|Standardfahrzeug fehlt oder iOS hat die App nicht geweckt. Kurzbefehle-Automation einrichten, siehe xref:auto-erkennung.adoc[].
+
+|Einladung ungültig
+|Bereits verwendet, widerrufen oder älter als 7 Tage. Neue Einladung erstellen lassen.
+|===

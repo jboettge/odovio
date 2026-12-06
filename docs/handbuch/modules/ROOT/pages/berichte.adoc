@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Berichte und Monatsabschluss
+
+== Berichte
+
+Je Fahrzeug und Zeitraum:
+
+Fahrtenbuch-PDF:: Alle Fahrten mit km-Kette, Kategorie und Zweck.
+CSV:: Fahrten zur Weiterverarbeitung.
+Jahresbericht:: Privatanteil (pauschal 0,9 %/Monat gegenüber effektiv), Kilometerentschädigung, Abzug Arbeitsweg (Bund/Kanton).
+Fahrzeug-PDF:: Tankvorgänge, Wartungen mit Checkliste, km-Stände, Änderungsprotokoll und Prüfsumme der Hash-Kette.
+
+image::web/10-berichte.png[Berichte]
+
+[cols="1,1"]
+|===
+a|image::ios/trip-reports.png[Berichte in der App,width=280]
+a|image::ios/report.png[Fahrzeugbericht,width=280]
+|===
+
+== Steuerparameter
+
+Die Werte für den Jahresbericht (Pauschalen, Ansätze je Kanton) gelten je Jahr und Fahrzeugbuch.
+Sie sind als Annahmen markiert und vor der Steuererklärung zu prüfen.
+Ändern: Rolle *Bearbeiten* unter *Stammdaten › Steuerparameter* in der Web-Oberfläche; die App zeigt sie nur an.
+
+image::web/17-steuerparameter.png[Steuerparameter]
+
+== Monatsabschluss
+
+Der Monatsabschluss sperrt alle Fahrten eines Monats und setzt einen signierten Anker.
+Danach sind nur noch Storno oder Korrektur mit Begründung möglich.
+
+Voraussetzung: Rolle *Bearbeiten*.
+Die Prüfliste zeigt offene Fahrten, unvollständige Angaben und Lücken in der Kilometerkette.
+
+. Fahrzeug › *Monatsabschluss* öffnen und Monat wählen.
+. Offene Punkte erledigen (offene Fahrten in der App bestätigen).
+. *Monat abschliessen* und bestätigen.
+
+Bei verbleibenden Lücken ist *Trotzdem abschliessen* mit Begründung möglich.
+
+image::web/11-monatsabschluss.png[Monatsabschluss]
+
+image::web/12-monatsabschluss-bestaetigen.png[Monatsabschluss bestätigen]
+
+[cols="1,1"]
+|===
+a|image::ios/month-close.png[Monatsabschluss in der App,width=280]
+a|image::ios/month-close-confirm.png[Bestätigen,width=280]
+|===

@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Revisionssicherheit und Datenschutz
+
+== Revisionssicherheit
+
+* Jede Erfassung, Änderung und Stornierung ist eine unveränderliche Revision mit Benutzer und Zeit.
+* Löschen bedeutet Stornieren; der alte Stand bleibt im Verlauf.
+* Alle Revisionen eines Fahrzeugbuchs bilden eine SHA-256-Hash-Kette. Ändern, Einfügen oder Entfernen bricht die Kette.
+* Signierte Anker (Ed25519, z. B. beim Monatsabschluss) machen auch ein Neuberechnen der Kette erkennbar.
+* Jedes PDF enthält Kettenkopf und letzten Anker; *Integrität* prüft alles.
+
+odovio ist keine zertifizierte GeBüV-/GoBD-Lösung.
+
+== Datenschutz
+
+* Privatfahrten: nur km und Zeit, Gemeinde optional.
+* GPS-Tracks bleiben auf dem iPhone und werden 30 Tage nach Bestätigung gelöscht; im Journal steht nur ein Hash.
+* Koordinaten des Wohnorts verlassen das iPhone nie.
+* KI-Vorschläge laufen auf einem eigenen, lokalen Modell; Privatfahrten und Koordinaten gehen nie dorthin.
+* Offline: Daten liegen verschlüsselt im App-Speicher; ausstehende Änderungen zeigt das Wolken-Symbol.
+
+== Quellcode
+
+odovio ist freie Software (AGPL-3.0-or-later).
+Der Link *Quellcode* in der Web-Oberfläche führt zum Quellcode der laufenden Fassung.

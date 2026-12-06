@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Verwaltung
+
+== Mitglieder
+
+Mitglieder und Rollen eines Fahrzeugbuchs kommen aus den UCS-Gruppen (siehe xref:anmeldung.adoc#ucs-gruppen[Zugriff erhalten]).
+odovio zeigt sie nur an; Änderungen erfolgen in UMC.
+
+image::web/18-mitglieder.png[Mitglieder]
+
+image::ios/members.png[Mitglieder in der App,width=300]
+
+== Aktivität
+
+Wer hat wann was erfasst, geändert oder storniert – filterbar nach Fahrzeug.
+
+image::web/13-aktivitaet.png[Aktivität]
+
+== Integrität
+
+Prüft Hash-Kette, Datenstand, signierte Anker und Belegdateien.
+Befunde (z. B. «Datei fehlt») sind einzeln aufgeführt.
+
+image::web/14-integritaet.png[Integritätsprüfung]
+
+== Stammdaten
+
+Fahrzeuge, Orte, Regeln, Kunden, Material und Steuerparameter.
+Ändern mit Rolle *Bearbeiten*.
+
+image::web/15-stammdaten-orte.png[Stammdaten]
+
+== Konto
+
+Angemeldetes Konto, Fahrzeugbücher mit Rolle, Abmelden.
+
+image::web/19-konto.png[Konto]
+
+== App-Einstellungen
+
+Server, Betriebsart, Standardfahrzeug, Auto-Erkennung, Erinnerungen, Datensicherung (nur Betriebsart «Nur auf diesem iPhone»).
+
+[cols="1,1"]
+|===
+a|image::ios/settings.png[Einstellungen,width=280]
+a|image::ios/local-settings.png[Einstellungen lokal,width=280]
+|===
+
+=== Von «Nur auf diesem iPhone» auf Server umziehen
+
+*Einstellungen › Betriebsart › Mit Server*: Der Assistent meldet am Server an und überträgt alle lokalen Einträge in ein Fahrzeugbuch mit Rolle *Bearbeiten* oder *Verwalten*.
+Vorher eine Datensicherung exportieren.
+
+image::ios/migrate.png[Daten übertragen,width=300]

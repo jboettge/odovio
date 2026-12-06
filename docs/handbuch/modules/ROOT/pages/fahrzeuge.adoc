@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Übersicht und Fahrzeuge
+
+== Übersicht
+
+Die Übersicht zeigt alle Fahrzeuge des Fahrzeugbuchs mit km-Stand, Verbrauch, Kosten und fälligen Wartungen.
+
+image::web/02-dashboard.png[Übersicht]
+
+In der App ist die Übersicht die Fahrzeugliste.
+Fahrzeug nach rechts wischen oder lange drücken: direkt tanken.
+
+[cols="1,1"]
+|===
+a|image::ios/list.png[Fahrzeugliste,width=280]
+a|image::ios/overview.png[Fahrzeug-Übersicht,width=280]
+|===
+
+== Fahrzeug-Übersicht
+
+Je Fahrzeug: Verbrauch (Voll-zu-voll), Kosten, Wartungen und letzte Erfassungen.
+Register oben: *Fahrten*, *Tanken*, *Belege*, *Wartungen*, *Kilometerstände*, *Berichte*.
+
+image::web/03-fahrzeug-uebersicht.png[Fahrzeug-Übersicht]
+
+.Verbrauchsberechnung (Voll-zu-voll)
+Liter aller Tankvorgänge nach einer Volltankung bis und mit der nächsten Volltankung, geteilt durch die gefahrenen km dazwischen.
+Teilbetankungen zählen mit, ergeben aber keinen eigenen Wert.
+
+== Fahrzeug anlegen und bearbeiten
+
+Rolle *Bearbeiten*: *Stammdaten › Fahrzeuge* bzw. in der App *+* in der Fahrzeugliste.
+
+Felder: Name, Kennzeichen, Fahrgestellnummer (VIN, optional, in der App per Kamera scanbar), Treibstoff, Start-km.
+
+image::web/16-stammdaten-fahrzeug-bearbeiten.png[Fahrzeug bearbeiten]

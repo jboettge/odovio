@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 odovio-Mitwirkende
+// SPDX-License-Identifier: AGPL-3.0-or-later
+= Tanken und Belege
+
+== Tankvorgang erfassen
+
+Felder: Datum, km-Stand, Liter, Betrag, voll/teil, Tankstelle.
+odovio berechnet Preis pro Liter und den Verbrauch (Voll-zu-voll).
+Unplausible Werte (z. B. km-Stand kleiner als zuletzt) meldet die App vor dem Sichern.
+
+Web: Fahrzeug › *Tanken › Tankvorgang erfassen*.
+
+image::web/21-tanken-erfassen.png[Tankvorgang erfassen]
+
+App: Fahrzeug › *Tanken* oder Fahrzeug in der Liste nach rechts wischen.
+*Zapfsäule/Quittung scannen* liest Liter, Betrag und Datum per Kamera.
+
+[cols="1,1,1"]
+|===
+a|image::ios/fuel-form.png[Tankvorgang,width=220]
+a|image::ios/fuel-scan.png[Quittung scannen,width=220]
+a|image::ios/fuel-attachments.png[Belege,width=220]
+|===
+
+== Übersicht und Belege
+
+image::web/06-tankvorgaenge.png[Tankvorgänge]
+
+Belege (Fotos, PDF) hängen am Tankvorgang bzw. an der Wartung.
+Das Register *Belege* zeigt alle Belege eines Fahrzeugs.
+
+image::web/07-belege.png[Belege]
