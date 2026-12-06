@@ -75,9 +75,21 @@ Schlüssel, Signaturen, Einladungen und Wiederherstellung aus Variante A (Kap. 4
 
 ### 0.8 Umstellung bestehender Mandanten
 
-Ein Verwalter erzeugt in der App die Schlüssel und startet «Verschlüsseln». Der Server bekommt die Schlüssel mit dieser Anfrage,
-verschlüsselt alle Einträge und Belege in Stapeln und löscht den Klartext. Bis zum Abschluss ist der Mandant schreibgeschützt.
-Die bisherige Hash-Kette wird mit einem signierten Anker abgeschlossen; die neue Kette beginnt mit einem Verweis auf diesen Anker.
+Ein Verwalter startet in der App «Verschlüsseln». Der Mandant ist bis zum Abschluss schreibgeschützt.
+Die App lädt alle Einträge und Belege, erzeugt die Stufenschlüssel, verschlüsselt und **signiert** jeden Eintrag
+und lädt die Umschläge in Stapeln hoch. Der Server prüft, ersetzt den Klartext und löscht ihn.
+Die bisherige Hash-Kette wird mit einem signierten Anker abgeschlossen; die neue Kette beginnt mit einem Verweis darauf.
+So gibt es keinen Eintrag ohne Signatur, und der Server muss nie selbst verschlüsseln.
+
+### 0.9 Architektur der Umsetzung
+
+| Weg | Ablauf |
+|---|---|
+| Schreiben (App, Web) | Client verschlüsselt und signiert den Umschlag. Server prüft Signatur (Schlüssel des Autors), Rolle, Abo, Monatssperre und speichert. |
+| Lesen App | Sync liefert Umschläge; die App prüft Signaturen und entschlüsselt lokal (Offline wie heute). |
+| Lesen Web, Berichte, PDF, KI, Statistik | Client schickt `Odovio-Keys`; der Server entschlüsselt im Speicher und antwortet wie heute. Die Web-Oberfläche prüft keine Signaturen selbst: ihr Code kommt ohnehin vom Server. |
+| Datenhaltung | Fachtabellen: Metadaten-Spalten + Spalte `env` (Umschlag); Inhaltsspalten bleiben leer. Lesezugriff nur über eine Schicht `vault`, die Zeilen entschlüsselt und als losgelöste Objekte liefert (nie zurück in die Session, damit kein Klartext gespeichert wird). |
+| Integrität | Hash-Kette über Umschläge ohne `wraps`; Prüfung ohne Schlüssel möglich. |
 
 Technische Festlegungen: [KRYPTO-SPEC.md](KRYPTO-SPEC.md).
 
