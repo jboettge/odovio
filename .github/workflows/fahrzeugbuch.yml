@@ -96,6 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: App-Intent-Texte ohne geschützte Begriffe (ITMS-90626)
+        working-directory: .   # Pfad ios/Fahrzeugbuch gilt ab Repo-Wurzel
         # App Store Connect lehnt Intent-Titel/-Beschreibungen/-Phrasen mit «iPhone», «iPad», «Siri», «Apple» ab
         run: |
           python3 - <<'PY'
