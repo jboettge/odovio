@@ -66,3 +66,16 @@ Typen ohne `core` haben nur den Teil `detail`.
   verschlüsselten Modus serverseitig nicht gesperrt (Clients prüfen).
 - «Fahrt wird privat» und Rotation: Der Client schickt die neuen Wraps (`POST /api/v2/e2e/tenants/{t}/rewrap`); der
   Server prüft sie mit den Schlüsseln aus `Odovio-Keys` (alter DEK = neuer DEK, öffnet das signierte Chiffrat).
+  Betrifft das den aktuellen Stand, folgt eine technische Revision `rewrap` (neue `last_seq`), damit andere Geräte die
+  neuen wraps über `/changes` erhalten.
+
+## 6. Inhalt eines Teils (Phase 2b-2, `server/app/vault.py`)
+
+- Klartext eines Teils = UTF-8-JSON-Objekt; Schlüssel = Feldnamen wie im Klartext-Sync (`data` der Sync-Op, Schema in
+  `server/app/schemas.py`), Datum als `YYYY-MM-DD`, Zeitpunkte als ISO-8601 mit Offset (wie im Sync).
+- Fahrt: `detail` enthält genau die Felder der Tabelle oben (inkl. `storno_reason`/`correction_reason`, wenn die Version
+  eine Begründung trägt), `core` alle übrigen. Einteilige Typen: alle Felder im einen Teil.
+- Fehlende Felder gelten mit dem Schema-Default; unbekannte Felder ignoriert der Server; Pflichtfelder (ausser
+  Elternverweisen/Monat, die aus den Metadaten kommen) müssen gesetzt sein, sonst gilt der Eintrag als ungültig (409).
+- Metadaten (Fahrzeug, Monat, Elternverweise) gelten immer aus Zeile/Umschlag, auch wenn sie zusätzlich im Inhalt
+  stehen. Belege: `sha256`/`size` im Inhalt beschreiben die Klartextdatei, die Spalten das Chiffrat.

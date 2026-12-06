@@ -11,7 +11,6 @@ Zeiten in lokaler Zeit (APP_TIMEZONE).
 import csv
 import datetime as dt
 import io
-import json
 import unicodedata
 from xml.sax.saxutils import escape as _esc
 
@@ -31,6 +30,7 @@ from .report import (
     SOURCE_NAMES,
     STATUS_NAMES,
     STYLES,
+    TECHNICAL_ACTIONS,
     _day,
     _describe,
     _km,
@@ -41,10 +41,11 @@ from .report import (
     integrity_section,
     plain,
 )
+from .source import DbSource
 from .stats import VehicleData
 from .tax import DISCLAIMER
 from .timeutil import local, local_month
-from .trips import km_by_category, km_gaps, month_bounds, odometer_check, previous_trip, trip_km, trips_between
+from .trips import km_by_category, km_gaps, month_bounds, odometer_check, trip_km
 
 OWNERSHIP_NAMES = {"private": "Privatfahrzeug", "business": "Geschäftsfahrzeug"}
 METHOD_NAMES = {"flat": "Privatanteil pauschal (0.9 %/Monat)", "effective": "Privatanteil effektiv (Fahrtenbuch)"}
@@ -54,10 +55,9 @@ PRIVATE = "privat"
 class Lookup:
     """Orte/Kunden des Mandanten (auch stornierte: Bezeichnung bleibt für Altfahrten lesbar)."""
 
-    def __init__(self, db: Session, tenant_id: int):
-        self.places = {p.id: p for p in db.scalars(select(models.Place).where(models.Place.tenant_id == tenant_id))}
-        self.customers = {c.id: c for c in
-                          db.scalars(select(models.Customer).where(models.Customer.tenant_id == tenant_id))}
+    def __init__(self, src):
+        self.places = src.places()
+        self.customers = src.customers()
 
     def place(self, label: str | None, pid: str | None) -> str:
         if label:
@@ -125,10 +125,12 @@ def _vehicle_head(tenant: models.Tenant, v: models.Vehicle) -> str:
 
 
 def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                  user_name: str | None, mask_private: bool = False, own_sub: str | None = None) -> bytes:
+                  user_name: str | None, mask_private: bool = False, own_sub: str | None = None, src=None) -> bytes:
+    """`src`: Datenquelle (app.source; Standard Klartext); `db` für Anker, Journal-Metadaten, Integrität."""
+    src = src or DbSource(db, tenant.id)
     v = data.vehicle
-    lk = Lookup(db, tenant.id)
-    trips = trips_between(db, tenant.id, v.id, date_from, date_to)
+    lk = Lookup(src)
+    trips = src.trips_between(v.id, date_from, date_to)
     created = timeutil.now().strftime("%d.%m.%Y %H:%M")   # APP_TIMEZONE, nicht Server-Zone (S9)
     page = landscape(A4)
 
@@ -172,7 +174,7 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
                                                           [40, 25, 30, 25])]
 
     # Lücken + Odometer-Abgleich
-    previous = previous_trip(db, tenant.id, v.id, date_from)
+    previous = src.previous_trip(v.id, date_from)
     gaps = km_gaps(trips, previous)
     by_id = {t.id: t for t in trips}
     if previous is not None:
@@ -200,9 +202,7 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
                      odo_rows, [25, 30, 30, 25, 100])]
 
     # Abschlussstatus
-    periods = {p.month: p for p in db.scalars(select(models.TripPeriod).where(
-        models.TripPeriod.tenant_id == tenant.id, models.TripPeriod.vehicle_id == v.id,
-        models.TripPeriod.deleted.is_(False)))}
+    periods = {p.month: p for p in src.periods(v.id)}
     seqs = {p.anchor_seq for p in periods.values() if p.status == "closed" and p.anchor_seq is not None}
     anchors = {a.seq: a for a in db.scalars(select(models.Anchor).where(
         models.Anchor.tenant_id == tenant.id, models.Anchor.seq.in_(seqs)))} if seqs else {}   # nur benötigte (S15)
@@ -222,18 +222,18 @@ def build_logbook(db: Session, tenant: models.Tenant, data: VehicleData, date_fr
               _table(["Monat", "Status", "durch", "am (UTC)", "Anker / Bemerkung"], rows, [20, 25, 35, 32, 150])]
 
     # Änderungsprotokoll der Fahrten (Client-Änderungen, Stornos, Konflikte; Sperren beim Abschluss s. oben)
-    ids = [t.id for t in trips_between(db, tenant.id, v.id, date_from, date_to, include_deleted=True)]
+    ids = [t.id for t in src.trips_between(v.id, date_from, date_to, include_deleted=True)]
     revs = list(db.scalars(
         select(models.Revision).where(
             models.Revision.tenant_id == tenant.id, models.Revision.entity == "trip",
             models.Revision.entity_id.in_(ids), models.Revision.op_id.is_not(None),
-            (models.Revision.action != "create") | models.Revision.conflict.is_(True))
+            (models.Revision.action != "create") | models.Revision.conflict.is_(True),
+            models.Revision.action.not_in(TECHNICAL_ACTIONS))
         .order_by(models.Revision.seq))) if ids else []
     story.append(Paragraph(f"Änderungsprotokoll Fahrten ({len(revs)})", H2))
     if revs:
         rows = []
-        for r in revs:
-            d = json.loads(r.data)
+        for r, d in zip(revs, src.revision_data(revs), strict=True):
             hide = privacy.hides_trip(d.get("category"), d.get("private_mode"), d.get("driver_sub"),
                                       mask_private=mask_private, own_sub=own_sub)
             label = PRIVATE if d.get("private_mode") or d.get("category") == "private" else "–"
@@ -286,9 +286,10 @@ CSV_CHUNK_ROWS = 500
 
 
 def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-                   mask_private: bool = False, own_sub: str | None = None):
+                   mask_private: bool = False, own_sub: str | None = None, src=None):
     """CSV (UTF-8 mit BOM, ;) blockweise als Bytes – für StreamingResponse ohne die ganze Datei im Speicher."""
-    lk = Lookup(db, tenant.id)
+    src = src or DbSource(db, tenant.id)
+    lk = Lookup(src)
     v = data.vehicle
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
@@ -296,7 +297,7 @@ def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_f
     w.writerow(["Datum", "Start", "Ende", "km Beginn", "km Ende", "Distanz km", "Startort", "Zielort", "Kategorie",
                 "Zweck", "Kunde", "Fahrer", "Status", "Quelle", "Notiz", "Fahrzeug", "Kennzeichen", "VIN",
                 "ID"])
-    for i, t in enumerate(trips_between(db, tenant.id, v.id, date_from, date_to), 1):
+    for i, t in enumerate(src.trips_between(v.id, date_from, date_to), 1):
         hide = masked(t, mask_private, own_sub)
         start, end = _route(t, lk, mask_private, own_sub)
         s, e = _local(t.start_at), _local(t.end_at)
@@ -319,8 +320,8 @@ def iter_trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_f
 
 
 def trips_csv(db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date,
-              mask_private: bool = False) -> bytes:
-    return b"".join(iter_trips_csv(db, tenant, data, date_from, date_to, mask_private))
+              mask_private: bool = False, own_sub: str | None = None, src=None) -> bytes:
+    return b"".join(iter_trips_csv(db, tenant, data, date_from, date_to, mask_private, own_sub, src))
 
 
 # ---------- Jahresbericht ----------
@@ -329,9 +330,10 @@ ITEM_ORDER = ("private_share_flat", "private_share_effective", "private_share_ef
 SCOPE_NAMES = {"tenant": "Mandant", "federal": "Bund", "default": "Default [A]"}
 
 
-def build_year_report(db: Session, tenant: models.Tenant, rep: dict, user_name: str | None) -> bytes:
+def build_year_report(db: Session, tenant: models.Tenant, rep: dict, user_name: str | None, src=None) -> bytes:
+    src = src or DbSource(db, tenant.id)
     v = rep["vehicle"]
-    vehicle = db.get(models.Vehicle, v["id"])
+    vehicle = src.vehicle(v["id"])
     created = timeutil.now().strftime("%d.%m.%Y %H:%M")   # APP_TIMEZONE, nicht Server-Zone (S9)
     story = [
         Paragraph(_esc(f"Jahresbericht Fahrtenbuch {rep['year']} – {v['name']}"), STYLES["Title"]),

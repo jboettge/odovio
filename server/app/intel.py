@@ -156,18 +156,19 @@ def write_access(tenant: str, user: CurrentUser) -> User:
     security.set_tenant(slug)
     if not can_write(role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur Lesezugriff auf diesen Mandanten")
-    _plain_only(slug)
+    _not_migrating(slug)
     return user
 
 
-def _plain_only(slug: str) -> None:
-    """KI-Funktionen sehen Klartext: für verschlüsselte Fahrzeugbücher 501 (Phase 2b-2), während der Umstellung
-    423."""
+def _not_migrating(slug: str) -> None:
+    """Während der Umstellung auf Verschlüsselung 423. Verschlüsselte Fahrzeugbücher (Variante B): Vorschlag und
+    Bildauswertung bekommen den Klartext im Body der Anfrage (der Client hat ihn entschlüsselt) und lesen nichts aus
+    der DB – gleiche Regeln wie im Klartext (nie Privatfahrten, nie Koordinaten an das LLM)."""
     from . import e2e, e2e_sync  # Zirkelimport vermeiden
     with SessionLocal() as db:
         tid = db.scalar(select(models.Tenant.id).where(models.Tenant.slug == slug))
         mode = e2e.mode(db, tid) if tid is not None else e2e.PLAIN
-    e2e_sync.require_plain(mode)
+    e2e_sync.require_not_migrating(mode)
 
 
 def _upstream(e: Exception, what: str) -> HTTPException:

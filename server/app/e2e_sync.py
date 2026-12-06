@@ -49,7 +49,6 @@ OP_META = {"maintenance_item": {"maintenance_id"}, "maintenance_material": {"mai
 CIPHER_MIME = "application/octet-stream"
 BLOB_OVERHEAD = cv.NONCE_LEN + 16            # Chiffrat einer Belegdatei: Nonce ‖ ct ‖ Tag
 
-NOT_YET = "Noch nicht verfügbar für verschlüsselte Fahrzeugbücher"
 MIGRATING_LOCKED = "Fahrzeugbuch wird gerade verschlüsselt – bis zum Abschluss schreibgeschützt"
 PLAINTEXT_REJECTED = ("Fahrzeugbuch ist verschlüsselt: Einträge nur als signierter Umschlag (env) senden – "
                       "Klartext (data) wird nicht angenommen")
@@ -57,16 +56,9 @@ ENVELOPE_REJECTED = "Fahrzeugbuch ist nicht verschlüsselt: Einträge im Klartex
 
 
 # ---------- Modus ----------
-def require_plain(mode: str) -> None:
-    """Endpunkte, die Inhalte lesen oder schreiben (Berichte, PDF, Statistik, Aktivität, Verlauf, Web-Ansichten,
-    KI, Monatsabschluss): verschlüsselt → 501 (Phase 2b-2), während der Umstellung → 423."""
-    if mode == e2e.MIGRATING:
-        raise HTTPException(status.HTTP_423_LOCKED, MIGRATING_LOCKED)
-    if mode == e2e.ENCRYPTED:
-        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, NOT_YET)
-
-
 def require_not_migrating(mode: str) -> None:
+    """Während der Umstellung (gemischter Stand) → 423 – für alle Endpunkte, die Inhalte lesen oder schreiben.
+    Verschlüsselte Mandanten lesen über app.vault (Phase 2b-2)."""
     if mode == e2e.MIGRATING:
         raise HTTPException(status.HTTP_423_LOCKED, MIGRATING_LOCKED)
 

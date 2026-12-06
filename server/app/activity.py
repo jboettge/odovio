@@ -4,12 +4,13 @@ Leserolle: Privatfahrten nur als „Privatfahrt · 22 km“ (auch ältere Ständ
 private Orte als „Privater Ort“. Notizen und Begründungen erscheinen nie im Kurztext.
 """
 import datetime as dt
-import json
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models, privacy
+from .report import TECHNICAL_ACTIONS
+from .source import DbSource
 
 ACTIVITY_LIMIT, ACTIVITY_MAX = 50, 200
 SUMMARY_MAX = 200
@@ -58,7 +59,8 @@ def _join(*parts) -> str:
 class Lookup:
     """Nachschlagen für eine Seite des Feeds (je Typ höchstens eine Abfrage)."""
 
-    def __init__(self, db: Session, tenant_id: int, revs: list[tuple], mask: bool):
+    def __init__(self, db: Session, tenant_id: int, revs: list[tuple], mask: bool, src=None):
+        src = src or DbSource(db, tenant_id)
         self.mask = mask
         ids: dict[type, set] = {models.Place: set(), models.Maintenance: set(), models.FuelEntry: set(),
                                 models.Trip: set()}
@@ -71,15 +73,15 @@ class Lookup:
             if d.get("fuel_id"):
                 ids[models.FuelEntry].add(d["fuel_id"])
 
-        def rows(model, *cols):
+        def rows(model, *cols):     # Metadaten (auch verschlüsselt Klartext)
             if not ids[model]:
                 return []
             return db.execute(select(model.id, *cols).where(model.tenant_id == tenant_id, model.id.in_(ids[model])))
 
-        self.places = {r.id: (r.name, r.private) for r in rows(models.Place, models.Place.name, models.Place.private)}
+        self.places = {r.id: (r.name, r.private) for r in src.rows_by_ids(models.Place, ids[models.Place])}
         self.vehicle_of = {r.id: r.vehicle_id for r in rows(models.Maintenance, models.Maintenance.vehicle_id)}
         self.vehicle_of |= {r.id: r.vehicle_id for r in rows(models.FuelEntry, models.FuelEntry.vehicle_id)}
-        self.private_trips = {r.id for r in rows(models.Trip, models.Trip.category, models.Trip.private_mode)
+        self.private_trips = {r.id for r in src.rows_by_ids(models.Trip, ids[models.Trip])
                               if r.category == "private" or r.private_mode}
 
     def place(self, pid: str | None) -> str | None:
@@ -191,16 +193,20 @@ def vehicle_id(r, d: dict, lk: Lookup) -> str | None:
     return None
 
 
-def activity(db: Session, tenant_id: int, limit: int, before_seq: int | None, mask: bool) -> dict:
+def activity(db: Session, tenant_id: int, limit: int, before_seq: int | None, mask: bool, src=None) -> dict:
+    """`src`: Datenquelle (app.source; Standard Klartext) – Inhalte der Revisionen und nachgeschlagene Orte/Fahrten.
+    Umstellung/Umpacken (verschlüsselte Mandanten) ändern keinen Inhalt und erscheinen nicht."""
+    src = src or DbSource(db, tenant_id)
     limit = max(1, min(limit, ACTIVITY_MAX))
-    q = select(models.Revision).where(models.Revision.tenant_id == tenant_id)
+    q = select(models.Revision).where(models.Revision.tenant_id == tenant_id,
+                                      models.Revision.action.not_in(TECHNICAL_ACTIONS))
     if before_seq is not None:
         q = q.where(models.Revision.seq < before_seq)
     revs = list(db.scalars(q.order_by(models.Revision.seq.desc()).limit(limit + 1)))
     more = len(revs) > limit
     revs = revs[:limit]
-    pairs = [(r, _parse(r.data)) for r in revs]
-    lk = Lookup(db, tenant_id, pairs, mask)
+    pairs = list(zip(revs, src.revision_data(revs, tolerant=True), strict=True))
+    lk = Lookup(db, tenant_id, pairs, mask, src)
     items = [{
         "seq": r.seq, "at": r.recorded_at, "actor_name": r.actor_name,
         "action": r.action if r.action in ("create", "update", "delete") else "update",
@@ -209,10 +215,3 @@ def activity(db: Session, tenant_id: int, limit: int, before_seq: int | None, ma
     } for r, d in pairs]
     return {"items": items, "next_before_seq": revs[-1].seq if more and revs else None}
 
-
-def _parse(raw: str) -> dict:
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}

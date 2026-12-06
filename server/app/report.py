@@ -1,7 +1,6 @@
 """PDF-Export je Fahrzeug und Zeitraum, inkl. Änderungsprotokoll und Integritätsvermerk."""
 import datetime as dt
 import io
-import json
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 from . import models, timeutil
 from .attachments import fuel_with_receipt
 from .integrity import full_interval, verify_all
+from .source import DbSource
 from .stats import VehicleData, consumption_points, summarize
 from .timeutil import local
 
@@ -23,6 +23,8 @@ SMALL = ParagraphStyle("small", parent=STYLES["Normal"], fontSize=8, leading=10)
 BOLD = ParagraphStyle("bold", parent=SMALL, fontName="Helvetica-Bold")
 H2 = ParagraphStyle("h2", parent=STYLES["Heading2"], spaceBefore=10, spaceAfter=4)
 ACTIONS = {"create": "Erfasst", "update": "Geändert", "delete": "Storniert"}
+# Revisionen ohne Inhaltsänderung (verschlüsselte Mandanten): Umstellung und Umpacken – nicht im Änderungsprotokoll
+TECHNICAL_ACTIONS = ("encrypt", "rewrap")
 ENTITY_NAMES = {
     "vehicle": "Fahrzeug", "odometer": "km-Stand", "fuel": "Tankvorgang",
     "maintenance": "Wartung", "maintenance_item": "Checkpunkt", "maintenance_material": "Material",
@@ -206,8 +208,12 @@ def footer(title: str, audit: dict, page_width: float):
 
 
 def build_report(
-    db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date, user_name: str | None
+    db: Session, tenant: models.Tenant, data: VehicleData, date_from: dt.date, date_to: dt.date, user_name: str | None,
+    src=None,
 ) -> bytes:
+    """`src`: Datenquelle (app.source; Standard Klartext). `db` dient nur Metadaten, Belegen und dem
+    Integritätsvermerk."""
+    src = src or DbSource(db, tenant.id)
     v = data.vehicle
 
     def in_period(d: dt.date) -> bool:
@@ -313,8 +319,7 @@ def build_report(
     # Änderungsprotokoll: Änderungen/Stornos an Einträgen dieses Fahrzeugs (auch stornierte)
     ids = {v.id}
     for model in (models.OdometerReading, models.FuelEntry, models.Maintenance):
-        q = select(model.id, model.date).where(model.vehicle_id == v.id)
-        ids |= {i for i, d in db.execute(q) if in_period(d)}
+        ids |= {i for i, d in src.dated_ids(model, v.id) if in_period(d)}
     parents = list(ids)
     for child in (models.MaintenanceItem, models.MaintenanceMaterial):
         ids |= set(db.scalars(select(child.id).where(child.maintenance_id.in_(parents))))
@@ -324,7 +329,8 @@ def build_report(
     revs = list(db.scalars(
         select(models.Revision)
         .where(models.Revision.tenant_id == tenant.id, models.Revision.entity_id.in_(ids),
-               (models.Revision.action != "create") | models.Revision.conflict.is_(True))
+               (models.Revision.action != "create") | models.Revision.conflict.is_(True),
+               models.Revision.action.not_in(TECHNICAL_ACTIONS))
         .order_by(models.Revision.seq)
     ))
     story += [Paragraph(f"Änderungsprotokoll ({len(revs)})", H2)]
@@ -334,7 +340,7 @@ def build_report(
             [[r.seq, r.recorded_at[:19].replace("T", " "), r.actor_name or r.actor_sub[:8],
               ACTIONS.get(r.action, r.action) + (" (Konflikt)" if r.conflict else ""),
               f"{ENTITY_NAMES.get(r.entity, r.entity)} v{r.version}",
-              _describe(r.entity, json.loads(r.data))] for r in revs],
+              _describe(r.entity, d)] for r, d in zip(revs, src.revision_data(revs), strict=True)],
             [12, 30, 22, 22, 26, 58],
         ))
     else:

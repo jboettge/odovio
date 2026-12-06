@@ -147,10 +147,49 @@ Technische Festlegungen: [KRYPTO-SPEC.md](KRYPTO-SPEC.md).
   (`trip_period`, nur abgelaufene Monate, Fahrzeug/Monat unveränderlich, kein Storno).
 - Belege: Chiffrat per `PUT …/attachments/{id}/blob` (`application/octet-stream`), `GET` liefert das Chiffrat.
 - Umpacken: `POST /api/v2/e2e/tenants/{t}/rewrap` (Prüfung mit `Odovio-Keys`: alter und neuer DEK gleich).
-- **Noch nicht verfügbar (501, Phase 2b-2)** für verschlüsselte Mandanten: Fahrzeugliste, Statistik, Fahrzeug-PDF,
-  Fahrtenbuch-PDF/CSV, Jahresbericht (JSON/PDF), Monatsprüfung und -abschluss per Server, Verlauf (`/history`),
-  Aktivität, KI-Vorschlag, Beleg-Scan. Weiter verfügbar: Integritätsprüfung, Anker, Mitglieder, Einladungen/Freigaben,
-  Zuteilungen.
+
+**Stand Phase 2b-2 (Lesen verschlüsselter Mandanten: `app/vault.py`, `app/vault_source.py`, `app/source.py`,
+`app/vault_guard.py`):** alle Auswertungen wie im Klartext – Fahrzeugliste, Statistik, Fahrzeug-PDF,
+Fahrtenbuch-PDF/CSV, Jahresbericht (JSON/PDF), Monatsprüfung, Monatsabschluss, Verlauf, Aktivität, KI-Vorschlag,
+Beleg-Scan.
+
+- **Eine Rechenlogik, zwei Quellen:** Statistik, Fahrtenbuch, Bericht, Steuer, Aktivität und Monatsprüfung lesen über
+  eine Quelle (`src`): `DbSource` (Klartext, SQL wie bisher) oder `VaultSource` (verschlüsselt). `VaultSource` lädt
+  Zeilen über Metadaten (Fahrzeug, Monat `period`, Elternverweise), `Vault` prüft je Umschlag die Signatur (öffentlicher
+  Kontoschlüssel des Autors, je Anfrage zwischengespeichert), entschlüsselt die Teile, für die `Odovio-Keys` einen
+  Schlüssel liefert, und gibt **losgelöste** Modellobjekte zurück (nie in einer Session). Revisionen (Verlauf, Bericht,
+  Aktivität) mit den wraps aus `revision_wraps`; Revisionen aus der Klartext-Zeit bleiben Klartext. Abgeleitet wie im
+  Klartext: Monat mit nicht storniertem `trip_period` = abgeschlossen, seine Fahrten = `locked`; technische
+  Revisionen (`encrypt`, `rewrap`) erscheinen nicht in Bericht/Fahrtenbuch-Änderungen und Aktivität.
+- **Teile-Inhalt** (Format der Clients): JSON-Objekt mit den Feldern wie im Klartext-Sync, Datum als ISO-Text;
+  Fahrt: `detail` = Felder von `privacy.TRIP_FOREIGN_MASKED`, `core` = übrige; einteilige Typen: alle Felder.
+  Fehlende Felder → Schema-Default; Metadaten (Fahrzeug, Monat, Elternverweise) gelten aus Zeile/Umschlag.
+- **Fehlende Schlüssel:** ohne `Odovio-Keys` → **428** «Schlüssel fehlen – bitte in der App/im Web entsperren»
+  (nie leere Daten). Teil mit Wrap einer Stufe, die dem Benutzer nach Rolle/Freigabe zusteht, aber Schlüssel fehlt →
+  428, wenn zugeteilt, sonst **403** «Schlüssel … nicht zugeteilt». Steht die Stufe nicht zu → Felder des Teils
+  `null` (= heutige Maskierung: Leser ohne `priv`, Gast bei fremden Fahrten); privater Ort → «Privater Ort».
+  Ungültige Signatur/Umschlag/Inhalt → 409 (Integritätsprüfung ausführen). Bewusste Abweichung: ein privater Ort
+  erscheint für die Leserolle auch in Fahrtenbuch/CSV als «Privater Ort» (Klartext zeigte dort den Namen).
+- **Monatsabschluss verschlüsselt:** `POST …/periods/{m}/close` prüft wie im Klartext (Lücken, unbestätigte Fahrten,
+  km-Kette, Begründung bei `force`) und liefert nur einen **Vorschlag** `{sign_required: true, period: {…summary},
+  freeze: [{trip_id, changes}], locked_trips, gaps, mismatches, forced}` – der Server schreibt nichts. Der Client
+  übernimmt `freeze` (eingefrorene Kunden-/Ortsnamen) als neue Fahrt-Versionen, signiert dann den `trip_period`
+  (Inhalt = `period`) und schickt ihn per Sync. Ab dann sperrt der Server über die Metadaten (`trips.period`,
+  `trip_periods.month`); ein Sync mit einem `trip_period` erzwingt den signierten Anker wie im Klartext.
+- **Sperre gegen Klartext** (`app/vault_guard.py`, SQLAlchemy `before_flush`): Fachobjekte mit Umschlag oder in
+  Mandanten `migrating`/`encrypted` dürfen keine Inhaltsspalte setzen (auch nicht über Spalten-Defaults oder `merge`
+  eines entschlüsselten Objekts), neue Revisionen von Fachobjekten müssen Umschläge sein → Abbruch + Sicherheitsereignis.
+- **Umpacken verteilen:** ändert `rewrap` den aktuellen Stand, schreibt der Server eine technische Revision `rewrap`
+  (gleiche Version, gleicher Umschlag ohne wraps, neue wraps in `revision_wraps`) und setzt `last_seq` – andere Geräte
+  erhalten die neuen wraps über `/changes`.
+- **KI** (Vorschlag, Scan): Klartext kommt vom Client im Body, der Server liest dafür nichts aus der DB.
+- **Leistung** (Messung `tests/test_e2e_read.py::test_benchmark_year_report`, `FZB_BENCH=1`): 5'000 Fahrten +
+  1'000 Tankvorgänge eines Fahrzeugs, verschlüsselt → Jahresbericht 1.3 s (SQLite) / 1.6 s (PostgreSQL),
+  Fahrtenbuch-CSV 1.2–1.3 s, Statistik 1.3 s (je Anfrage alles neu entschlüsselt, Zwischenspeicher nur je Anfrage).
+  CSV verschlüsselter Mandanten wird im Speicher erzeugt (nicht gestreamt).
+- Offen: Schlüssel älterer Generationen nach einer Rotation (Einträge, die noch nicht umgepackt sind, brauchen sie –
+  heute 403, wenn nicht zugeteilt); Gast-Fahrtenbuch löst Orte/Kunden des Mandanten nicht auf (Stufe `read` fehlt
+  ihm, Anzeige «–» wie bei fremden Fahrten).
 
 ## 1. Ziel und Bedrohungsmodell
 

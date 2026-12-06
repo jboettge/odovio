@@ -28,9 +28,10 @@ from sqlalchemy.orm import Session
 from . import models
 from .auth import User
 from .integrity import maybe_anchor, signing_key
+from .source import DbSource, sort_trips
 from .stats import VehicleData
-from .sync import ENTITIES, closed_period, entity_out, frozen_names, record
-from .timeutil import TEXT_SLACK, local_date
+from .sync import ENTITIES, entity_out, frozen_names, record
+from .timeutil import local_date
 
 log = logging.getLogger("fahrzeugbuch.trips")
 
@@ -46,10 +47,6 @@ class PeriodError(Exception):
         self.detail = detail
 
 
-def parse_ts(v: str) -> dt.datetime:
-    return dt.datetime.fromisoformat(v)
-
-
 def trip_km(t: models.Trip) -> float:
     if t.km_start is not None and t.km_end is not None:
         return float(t.km_end - t.km_start)
@@ -62,25 +59,13 @@ def needs_review(t: models.Trip) -> bool:
     return t.status not in ("confirmed", "locked") or t.category == "unknown"
 
 
-def _sorted(trips) -> list[models.Trip]:
-    return sorted(trips, key=lambda t: (parse_ts(t.start_at), t.id))
-
-
-def _vehicle_trips(tenant_id: int, vehicle_id: str):
-    return select(models.Trip).where(
-        models.Trip.tenant_id == tenant_id, models.Trip.vehicle_id == vehicle_id, models.Trip.deleted.is_(False))
+_sorted = sort_trips
 
 
 def trips_between(db: Session, tenant_id: int, vehicle_id: str, date_from: dt.date, date_to: dt.date,
                   include_deleted: bool = False) -> list[models.Trip]:
-    """Nicht stornierte Fahrten mit lokalem Startdatum (APP_TIMEZONE) im Zeitraum, chronologisch.
-    Vorauswahl per Text (Index vehicle_id, start_at) mit Rand für beliebige Offsets, dann exakt lokal."""
-    q = select(models.Trip).where(models.Trip.tenant_id == tenant_id, models.Trip.vehicle_id == vehicle_id,
-                                  models.Trip.start_at >= (date_from - TEXT_SLACK).isoformat(),
-                                  models.Trip.start_at < (date_to + dt.timedelta(days=1) + TEXT_SLACK).isoformat())
-    if not include_deleted:
-        q = q.where(models.Trip.deleted.is_(False))
-    return _sorted(t for t in db.scalars(q) if date_from <= local_date(t.start_at) <= date_to)
+    """Nicht stornierte Fahrten mit lokalem Startdatum (APP_TIMEZONE) im Zeitraum, chronologisch (DbSource)."""
+    return DbSource(db, tenant_id).trips_between(vehicle_id, date_from, date_to, include_deleted)
 
 
 def month_bounds(month: str) -> tuple[dt.date, dt.date]:
@@ -90,17 +75,8 @@ def month_bounds(month: str) -> tuple[dt.date, dt.date]:
     return first, nxt - dt.timedelta(days=1)
 
 
-def trips_in_month(db: Session, tenant_id: int, vehicle_id: str, month: str) -> list[models.Trip]:
-    return trips_between(db, tenant_id, vehicle_id, *month_bounds(month))
-
-
 def previous_trip(db: Session, tenant_id: int, vehicle_id: str, before: dt.date) -> models.Trip | None:
-    """Letzte Fahrt mit lokalem Datum vor `before` (Textsortierung nur grob wegen Offsets →
-    Feinsortierung in Python)."""
-    q = _vehicle_trips(tenant_id, vehicle_id).where(models.Trip.start_at < (before + TEXT_SLACK).isoformat()) \
-        .order_by(models.Trip.start_at.desc()).limit(200)
-    prev = _sorted(t for t in db.scalars(q) if local_date(t.start_at) < before)
-    return prev[-1] if prev else None
+    return DbSource(db, tenant_id).previous_trip(vehicle_id, before)
 
 
 def km_gaps(trips: list[models.Trip], previous: models.Trip | None = None) -> list[dict]:
@@ -162,11 +138,12 @@ def odometer_check(data: VehicleData, trips: list[models.Trip], first: dt.date, 
             "note": None}
 
 
-def check_month(db: Session, tenant: models.Tenant, data: VehicleData, month: str) -> dict:
+def check_month(db: Session, tenant: models.Tenant, data: VehicleData, month: str, src=None) -> dict:
+    src = src or DbSource(db, tenant.id)
     first, last = month_bounds(month)
-    trips = trips_in_month(db, tenant.id, data.vehicle.id, month)
-    previous = previous_trip(db, tenant.id, data.vehicle.id, first)
-    period = closed_period(db, tenant.id, data.vehicle.id, month)
+    trips = src.trips_between(data.vehicle.id, first, last)
+    previous = src.previous_trip(data.vehicle.id, first)
+    period = src.closed_period(data.vehicle.id, month)
     return {
         "month": month,
         "trips": len(trips),
@@ -175,7 +152,7 @@ def check_month(db: Session, tenant: models.Tenant, data: VehicleData, month: st
         "odometer_check": odometer_check(data, trips, first, last),
         "unconfirmed": sum(1 for t in trips if needs_review(t)),
         "closed": period is not None,
-        "corrections": period.corrections if period is not None else 0,
+        "corrections": (period.corrections or 0) if period is not None else 0,
     }
 
 
@@ -186,23 +163,21 @@ def km_by_category(trips: list[models.Trip]) -> dict[str, float]:
     return {c: round(v, 1) for c, v in out.items()}
 
 
-def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleData, month: str,
-                 force: bool, reason: str | None) -> dict:
-    """Monat abschliessen. Aufrufer hält die Sperre auf der Mandantenzeile und committet."""
-    vid = data.vehicle.id
-    existing = db.scalar(select(models.TripPeriod).where(
-        models.TripPeriod.tenant_id == tenant.id, models.TripPeriod.vehicle_id == vid,
-        models.TripPeriod.month == month))
-    if existing is not None and not existing.deleted and existing.status == "closed":
+def _close_checks(src, vid: str, month: str, force: bool, reason: str | None) -> tuple[list, list, list, str | None]:
+    """Prüfungen des Abschlusses (gemeinsam für Klartext und Vorschlag): bereits abgeschlossen, unbestätigte
+    Fahrten, km-Lücken und unvollständige Fahrten (nur mit force + Begründung). → (Fahrten, Lücken, blockierende
+    Mängel, Begründung)."""
+    existing = src.closed_period(vid, month)
+    if existing is not None:
         raise PeriodError({"message": "Monat bereits abgeschlossen", "period": entity_out(
             existing, ENTITIES["trip_period"][1])})
-    first, _ = month_bounds(month)
-    trips = trips_in_month(db, tenant.id, vid, month)
+    first, last = month_bounds(month)
+    trips = src.trips_between(vid, first, last)
     open_trips = [t for t in trips if needs_review(t)]
     if open_trips:
         raise PeriodError({"message": "Nicht alle Fahrten bestätigt", "trips": [
             {"id": t.id, "start_at": t.start_at, "status": t.status, "category": t.category} for t in open_trips]})
-    gaps = km_gaps(trips, previous_trip(db, tenant.id, vid, first))
+    gaps = km_gaps(trips, src.previous_trip(vid, first))
     blocking = [m for m in _mismatches(trips) if m["blocking"]]
     reason = (reason or "").strip() or None
     problems = {"gaps": gaps, "mismatches": blocking}
@@ -212,6 +187,30 @@ def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleDa
     if (gaps or blocking) and (reason is None or len(reason) < 10):
         raise PeriodError({"message": "Erzwungener Abschluss braucht eine Begründung (mind. 10 Zeichen)",
                            **problems})
+    return trips, gaps, blocking, reason
+
+
+def _summary(trips: list, gaps: list, blocking: list, reason: str | None) -> dict:
+    """Summen des Abschlusses (Felder des trip_period) und Vermerk bei erzwungenem Abschluss."""
+    kms = km_by_category(trips)
+    starts = [t.km_start for t in trips if t.km_start is not None]
+    ends = [t.km_end for t in trips if t.km_end is not None]
+    forced = bool(gaps or blocking)
+    note = (f"Erzwungen trotz {len(gaps)} km-Lücke(n) und {len(blocking)} unvollständigen Angaben: {reason}"
+            if forced else None)
+    return {"km_start": min(starts) if starts else None, "km_end": max(ends) if ends else None,
+            "trips_count": len(trips), **{f"{c}_km": kms[c] for c in KM_CATEGORIES},
+            "note": note[:500] if note else None}
+
+
+def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleData, month: str,
+                 force: bool, reason: str | None) -> dict:
+    """Monat abschliessen (Klartext-Mandant). Aufrufer hält die Sperre auf der Mandantenzeile und committet."""
+    vid = data.vehicle.id
+    existing = db.scalar(select(models.TripPeriod).where(
+        models.TripPeriod.tenant_id == tenant.id, models.TripPeriod.vehicle_id == vid,
+        models.TripPeriod.month == month))
+    trips, gaps, blocking, reason = _close_checks(DbSource(db, tenant.id), vid, month, force, reason)
 
     locked = 0
     for t in trips:
@@ -224,9 +223,6 @@ def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleDa
                 setattr(t, k, v)
             record(db, tenant, user, "trip", t, "update")
 
-    kms = km_by_category(trips)
-    starts = [t.km_start for t in trips if t.km_start is not None]
-    ends = [t.km_end for t in trips if t.km_end is not None]
     period = existing or models.TripPeriod(id=models.new_id(), tenant_id=tenant.id, vehicle_id=vid, month=month,
                                            version=0, deleted=False, last_seq=0, corrections=0)
     period.deleted = False
@@ -235,15 +231,9 @@ def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleDa
     period.closed_at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     # Der erzwungene Anker folgt direkt auf die Revision des Abschlusses → seine Seq ist bekannt.
     period.anchor_seq = tenant.seq + 1 if signing_key() is not None else None
-    period.km_start = min(starts) if starts else None
-    period.km_end = max(ends) if ends else None
-    period.trips_count = len(trips)
-    for c in KM_CATEGORIES:
-        setattr(period, f"{c}_km", kms[c])
+    for k, v in _summary(trips, gaps, blocking, reason).items():
+        setattr(period, k, v)
     forced = bool(gaps or blocking)
-    note = (f"Erzwungen trotz {len(gaps)} km-Lücke(n) und {len(blocking)} unvollständigen Angaben: {reason}"
-            if forced else None)
-    period.note = note[:500] if note else None
     if existing is None:
         db.add(period)
     record(db, tenant, user, "trip_period", period, "create" if existing is None else "update")
@@ -254,6 +244,26 @@ def close_period(db: Session, tenant: models.Tenant, user: User, data: VehicleDa
             "gaps": gaps, "mismatches": blocking, "forced": forced, "cursor": tenant.seq,
             "anchor": None if anchor is None else {"seq": anchor.seq, "head_hash": anchor.head_hash,
                                                    "created_at": anchor.created_at, "key_id": anchor.key_id}}
+
+
+def close_proposal(src, user: User, vid: str, month: str, force: bool, reason: str | None) -> dict:
+    """Verschlüsseltes Fahrzeugbuch: der Server darf den Abschluss nicht selbst schreiben (signierter Umschlag des
+    Clients, docs/KONZEPT-E2E.md 0.9). Gleiche Prüfungen wie close_period, Ergebnis = Inhalt des trip_period zum
+    Signieren (`period`) und einzufrierende Namen je Fahrt (`freeze`, nur Änderungen). Der Client schickt per Sync
+    zuerst die Fahrten mit eingefrorenen Namen, dann den trip_period-Umschlag; ab dann sperrt der Server den Monat
+    über die Metadaten (vehicle_id, period) und setzt einen signierten Anker."""
+    trips, gaps, blocking, reason = _close_checks(src, vid, month, force, reason)
+    freeze = []
+    for t in trips:
+        changes = {k: v for k, v in frozen_names(src, t).items() if getattr(t, k) != v}
+        if changes:
+            freeze.append({"trip_id": t.id, **changes})
+    period = {"vehicle_id": vid, "month": month, "status": "closed", "closed_by": user.name or user.sub,
+              "closed_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "anchor_seq": None,
+              **_summary(trips, gaps, blocking, reason), "corrections": 0}
+    return {"sign_required": True, "period": period, "freeze": freeze,
+            "locked_trips": sum(1 for t in trips if t.status != "locked"), "gaps": gaps, "mismatches": blocking,
+            "forced": bool(gaps or blocking)}
 
 
 def webhook_url() -> str | None:

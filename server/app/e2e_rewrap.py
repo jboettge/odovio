@@ -2,7 +2,9 @@
 docs/KRYPTO-FELDER.md §4 – z. B. shr-Wrap einer Privatfahrt entfernen, neue Generation nach einer Rotation).
 
 Ersetzt die wraps eines Teils einer Revision (`revision_wraps`) und – ist es der aktuelle Stand – im Umschlag der
-Fachzeile. Inhalt, Signatur und Hash-Kette bleiben unverändert (wraps sind weder signiert noch gehasht).
+Fachzeile. Inhalt und Signatur bleiben unverändert (wraps sind weder signiert noch gehasht). Geänderte aktuelle
+Stände bekommen eine technische Revision «rewrap» (neue seq = last_seq), damit andere Geräte die neuen wraps über
+/changes erhalten (s. _publish).
 
 Prüfung (Pflicht, alles oder nichts): die Anfrage bringt per `Odovio-Keys` Stufenschlüssel mit; mit ihnen öffnet der
 Server einen bisherigen Wrap (alter DEK) und jeden neuen Wrap (neuer DEK) und verlangt: neuer DEK = alter DEK und
@@ -21,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import crypto_v1 as cv
-from . import e2e, e2e_api, models, security, vault_check
+from . import e2e, e2e_api, e2e_sync, models, security, vault_check
 from .audit import canonical
 from .db import get_session
 from .sync import ENTITIES
@@ -72,7 +74,7 @@ def _dek(keys: dict[str, bytes], wraps: list[dict], aad) -> bytes | None:
     return None
 
 
-def _rewrap_one(db: Session, access, keys: dict[str, bytes], i: int, item: RewrapItem) -> bool:
+def _rewrap_one(db: Session, access, keys: dict[str, bytes], i: int, item: RewrapItem) -> tuple | None:
     tenant = access.tenant
     rev = db.scalar(select(models.Revision).where(models.Revision.tenant_id == tenant.id,
                                                   models.Revision.seq == item.seq))
@@ -111,11 +113,21 @@ def _rewrap_one(db: Session, access, keys: dict[str, bytes], i: int, item: Rewra
     stored.wraps, stored.updated_at = canonical(old_wraps), e2e.now_iso()
     row = db.get(ENTITIES[rev.entity][0], rev.entity_id)
     if row is None or row.tenant_id != tenant.id or row.last_seq != item.seq or row.env is None:
-        return False
+        return None
     current = json.loads(row.env)
     current["parts"][item.part]["wraps"] = new
     row.env = canonical(current)
-    return True
+    return rev.entity, row
+
+
+def _publish(db: Session, access, touched: dict) -> None:
+    """Aktuelle Stände mit neuen wraps an die anderen Geräte verteilen: je Eintrag eine Journal-Revision «rewrap»
+    (gleiche Version, data = Umschlag ohne wraps wie bisher, neue wraps in revision_wraps) und last_seq = deren seq,
+    damit /changes den Eintrag ab dem bisherigen Cursor erneut liefert. Inhalt und Signatur bleiben unverändert;
+    Auswertungen (Bericht, Aktivität) blenden die technische Revision aus (app.report.TECHNICAL_ACTIONS)."""
+    for entity, row in touched.values():
+        rev = e2e_sync.store_revision(db, access.tenant, access.user, entity, row.id, json.loads(row.env), "rewrap")
+        row.last_seq = rev.seq
 
 
 @router.post("/tenants/{tenant}/rewrap", response_model=RewrapOut)
@@ -132,12 +144,16 @@ def rewrap(req: RewrapIn, request: Request, access: e2e_api.TenantAccess, db: DB
     keys = e2e.request_keys(request)
     if not keys:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Schlüssel fehlen (Header Odovio-Keys)")
-    seen, current = set(), 0
+    seen, current, touched = set(), 0, {}
     for i, item in enumerate(req.items):
         if (item.seq, item.part) in seen:
             raise _fail(i, status.HTTP_422_UNPROCESSABLE_CONTENT, "doppelt im Stapel")
         seen.add((item.seq, item.part))
-        current += _rewrap_one(db, access, keys, i, item)
+        hit = _rewrap_one(db, access, keys, i, item)
+        if hit is not None:
+            current += 1
+            touched[(hit[0], hit[1].id)] = hit
+    _publish(db, access, touched)
     db.commit()
     security.event("e2e_rewrap", status=200, reason="rewrap", count=len(req.items), current=current)
     return {"rewrapped": len(req.items), "current": current}

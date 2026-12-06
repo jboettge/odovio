@@ -1,5 +1,5 @@
 """Verschlüsselung Variante B, Phase 2b-1: Sync verschlüsselter Mandanten (app.e2e_sync), Belegdateien als Chiffrat,
-Umpacken (app.e2e_rewrap), Integritätsprüfung ohne Schlüssel, 501 für Auswertungen.
+Umpacken (app.e2e_rewrap), Integritätsprüfung ohne Schlüssel, 428 für Auswertungen ohne Schlüssel.
 
 Szenario wie test_e2e_infra («privat»: Verwalter user-1, Bearbeiter user-2, Leser user-3, Gast gast-1 mit
 Freigabe von Fahrzeug A); das Fahrzeugbuch wird im Fixture `enc` über die Umstellung (app.e2e_migration)
@@ -9,12 +9,15 @@ import json
 import os
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.orm import object_session
 
 from app import crypto_v1 as cv
 from app import e2e_sync, models
 from app.db import SessionLocal
 from app.timeutil import current_month
+from app.vault import KEYS_MISSING
+from app.vault_guard import PlaintextWrite
 
 from .conftest import T, bearer_token, op, uid, web_headers
 from .test_e2e_infra import (  # noqa: F401  (Fixtures)
@@ -345,8 +348,8 @@ def test_encrypted_attachment_blob(enc, client):
     assert result["ok"] and result["blobs_checked"] == 1
 
 
-# ---------- 501 / weiterhin verfügbare Endpunkte ----------
-def test_content_endpoints_not_available(enc, client):
+# ---------- ohne Schlüssel: 428 / weiterhin verfügbare Endpunkte ----------
+def test_content_endpoints_require_keys(enc, client):
     w, A = enc, enc.a
     t = make(w, "trip")
     push(client, eop(t))
@@ -355,12 +358,14 @@ def test_content_endpoints_not_available(enc, client):
             f"{T}/vehicles/{A}/trips.csv", f"{T}/vehicles/{A}/year-report", f"{T}/vehicles/{A}/year-report.pdf",
             f"{T}/history/trip/{t['id']}", f"{T}/activity"]
     for path in gets:
-        r = client.get(path, headers=ADMIN)
-        assert r.status_code == 501 and r.json()["detail"] == e2e_sync.NOT_YET, path
-    for path, body in ((f"{T}/vehicles/{A}/periods/{LAST}/close", {}), (f"{T}/trips/suggest", {}),
-                       (f"{T}/scan", {})):
-        r = client.post(path, json=body, headers=ADMIN)
-        assert r.status_code == 501, (path, r.text)
+        for who in (ADMIN, GUEST):
+            r = client.get(path, headers=who)
+            assert r.status_code == 428 and r.json()["detail"] == KEYS_MISSING, (path, r.text)
+    r = client.post(f"{T}/vehicles/{A}/periods/{LAST}/close", json={}, headers=ADMIN)
+    assert r.status_code == 428 and r.json()["detail"] == KEYS_MISSING
+    # KI: Klartext kommt im Body (vom Client entschlüsselt) → kein 501/428 mehr, nur Validierung
+    for path in (f"{T}/trips/suggest", f"{T}/scan"):
+        assert client.post(path, json={}, headers=ADMIN).status_code in (422, 503), path   # 503: kein LLM
     for path in (f"{T}/audit/verify", f"{T}/audit/anchors", f"{T}/members",
                  "/api/v2/crypto/tenants/privat/grants", "/api/v2/e2e/tenants/privat/migration"):
         assert client.get(path, headers=ADMIN).status_code == 200, path
@@ -401,12 +406,23 @@ def test_rewrap_verified_with_request_keys(enc, client):
     assert r.status_code == 422 and "read oder priv" in r.json()["detail"]
     other_part = {"items": [{"seq": seq, "part": "core", "wraps": new}]}
     assert client.post(R, json=other_part, headers={**ADMIN, "Odovio-Keys": keys}).status_code == 422
+    cursor = client.get(f"{T}/changes", headers=ADMIN).json()["cursor"]
+    assert client.get(f"{T}/changes", params={"since": cursor}, headers=ADMIN).json()["trips"] == []
     r = client.post(R, json=body, headers={**ADMIN, "Odovio-Keys": keys})
     assert r.status_code == 200 and r.json() == {"rewrapped": 1, "current": 1}
     with SessionLocal() as db:
         row = db.get(models.Trip, t["id"])
         assert json.loads(row.env)["parts"]["detail"]["wraps"] == new
         assert json.loads(db.get(models.RevisionWraps, (row.tenant_id, seq)).wraps)["detail"] == new
+        # aktueller Stand: technische Revision «rewrap» (gleiche Version, gleicher Umschlag ohne wraps) → last_seq
+        assert row.last_seq > seq and row.version == 1
+        rev = db.scalar(select(models.Revision).where(models.Revision.tenant_id == row.tenant_id,
+                                                      models.Revision.seq == row.last_seq))
+        assert (rev.action, rev.entity_id, rev.version) == ("rewrap", t["id"], 1)
+        assert json.loads(db.get(models.RevisionWraps, (row.tenant_id, row.last_seq)).wraps)["detail"] == new
+    # andere Geräte: ab dem bisherigen Cursor kommt der Eintrag mit den neuen wraps erneut
+    again = client.get(f"{T}/changes", params={"since": cursor}, headers=ADMIN).json()["trips"]
+    assert [x["id"] for x in again] == [t["id"]] and again[0]["env"]["parts"]["detail"]["wraps"] == new
     pulled = {x["id"]: x for x in client.get(f"{T}/changes", headers=ADMIN).json()["trips"]}[t["id"]]["env"]
     assert cv.open_part(pulled, "detail", level_keys={read: lk(w, read)}) == json.dumps(
         {"part": "detail", "typ": "trip"}).encode()
@@ -458,6 +474,14 @@ def test_integrity_detects_envelope_tampering(enc, client):
 
     tamper(swap_ct, "weicht von Revision")
     tamper(resign, "weicht von Revision")
-    tamper(lambda row: setattr(row, "start_at", "2026-01-01T08:00:00+01:00"), "Klartext neben dem Umschlag")
+    def plaintext(row):                 # an der Sperre (app.vault_guard) vorbei, direkt per SQL
+        object_session(row).execute(update(models.Trip).where(models.Trip.id == row.id)
+                                    .values(start_at="2026-01-01T08:00:00+01:00"))
+
+    with SessionLocal() as db:          # über das ORM verweigert die Sperre den Klartext
+        db.get(models.Trip, t["id"]).start_at = "2026-01-01T08:00:00+01:00"
+        with pytest.raises(PlaintextWrite):
+            db.commit()
+    tamper(plaintext, "Klartext neben dem Umschlag")
     tamper(lambda row: setattr(row, "period", PAST), "Metadaten")
     tamper(lambda row: setattr(row, "env", "kaputt"), "unlesbar")

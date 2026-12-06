@@ -2,7 +2,7 @@
 Mitgliederrollen beliebiger Personen, Zuteilungsregeln und Schlüssel je Anfrage (`Odovio-Keys`).
 
 Modus je Mandant (`mode`): plain | migrating | encrypted. Speichern/Sync verschlüsselter Mandanten: app.e2e_sync,
-Umstellung: app.e2e_migration, Umpacken: app.e2e_rewrap (Phase 2b-1); Lesen/Entschlüsseln für Berichte folgt (2b-2).
+Umstellung: app.e2e_migration, Umpacken: app.e2e_rewrap (Phase 2b-1); Lesen/Entschlüsseln: app.vault (2b-2).
 
 Mitgliederrollen fremder Personen (Empfänger einer Zuteilung): Mitgliedschaften stehen heute nur in Keycloak
 (Token-Gruppen). Für den Aufrufer gilt seine Rolle aus dem Token. Für andere Personen:

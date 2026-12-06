@@ -46,6 +46,7 @@ from . import (
     security,
     shares,
     state,
+    vault_guard,  # noqa: F401 – registriert die Klartext-Sperre (before_flush)
     web,
 )
 from .activity import ACTIVITY_LIMIT, ACTIVITY_MAX, activity
@@ -55,16 +56,19 @@ from .db import engine, get_session, snapshot_session
 from .geo import UpstreamError
 from .integrity import VerifyBusy, key_id, maybe_anchor, public_key_b64, signing_key, verify_tenant
 from .jobs import xact_lock
-from .logbook import build_logbook, build_year_report, iter_trips_csv
+from .logbook import build_logbook, build_year_report, iter_trips_csv, trips_csv
 from .migrate import create_schema, head_revision, known_revisions, schema_state
 from .report import build_report
 from .schemas import is_month
-from .stats import VehicleData, current_km_by_vehicle, load_vehicle, vehicle_stats
+from .source import DbSource
+from .stats import VehicleData, vehicle_stats
 from .sync import CHANGES_LIMIT, CHANGES_MAX, ENTITIES, apply_ops, changes_since, snapshot
 from .tax import year_report
 from .templates import load_templates
 from .timeutil import current_month, today
-from .trips import PeriodError, check_month, close_period, month_bounds, send_webhook, webhook_url
+from .trips import PeriodError, check_month, close_period, close_proposal, month_bounds, send_webhook, webhook_url
+from .vault import Vault
+from .vault_source import VaultSource
 
 log = logging.getLogger("fahrzeugbuch")
 logfilter.install()          # Zugriffslog ohne Query-Strings
@@ -392,11 +396,12 @@ MonthPath = Annotated[str, Depends(month_path)]
 MemberId = Annotated[str, Depends(member_id)]
 
 
-def _vehicle_or_404(db: Session, access: Access, vid: str, **kw) -> VehicleData:
+def _vehicle_or_404(src, access: Access, vid: str, **kw) -> VehicleData:
     """404 nur, wenn das Fahrzeug nie existiert hat bzw. einem anderen Mandanten gehört (Berichte:
-    allow_deleted=True → auch stornierte Fahrzeuge); im Fahrzeug-Scope auch für nicht freigegebene Fahrzeuge."""
+    allow_deleted=True → auch stornierte Fahrzeuge); im Fahrzeug-Scope auch für nicht freigegebene Fahrzeuge.
+    `src`: Datenquelle der Anfrage (_source)."""
     in_scope = access.vehicle_scope is None or vid.lower() in access.vehicle_scope
-    data = load_vehicle(db, access.tenant.id, vid, **kw) if UUID_RE.match(vid) and in_scope else None
+    data = src.vehicle_data(vid, **kw) if UUID_RE.match(vid) and in_scope else None
     if data is None:
         raise _not_found("Fahrzeug nicht gefunden")
     return data
@@ -423,9 +428,18 @@ def _deny_scope(access: Access) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Im geteilten Fahrzeug nicht verfügbar")
 
 
-def _plain_only(access: Access) -> None:
-    """Inhalte lesende/auswertende Endpunkte: verschlüsselt → 501 (Phase 2b-2), Umstellung läuft → 423."""
-    e2e_sync.require_plain(access.crypto_mode)
+def _source(request: Request, db: Session, access: Access) -> DbSource | VaultSource:
+    """Datenquelle der Inhalte lesenden Endpunkte (app.source): Klartext → DbSource; verschlüsselt → VaultSource mit
+    den Schlüsseln der Anfrage (ohne Odovio-Keys 428, app.vault; eine Vault-Instanz und ihr Zwischenspeicher je
+    Anfrage, auch über die Snapshot-Session der PDF-Erzeugung); Umstellung läuft → 423."""
+    e2e_sync.require_not_migrating(access.crypto_mode)
+    if access.crypto_mode != e2e.ENCRYPTED:
+        return DbSource(db, access.tenant.id)
+    vault = getattr(request.state, "vault", None)
+    if vault is None:
+        vault = request.state.vault = Vault(access, e2e.request_keys(request))
+    vault.require()
+    return VaultSource(db, vault)
 
 
 def _require_admin_web(access: Access) -> None:
@@ -729,12 +743,15 @@ def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
         tenant = _locked_tenant(db, access)
         mode = e2e.mode(db, tenant.id, fresh=True)       # Moduswechsel laufen unter derselben Sperre
         e2e_sync.check_ops_mode(mode, req.ops)
+        closing = False
         if mode == e2e.ENCRYPTED:
             results = e2e_sync.apply_ops(db, tenant, access, req.ops)
+            # Monatsabschluss (vom Client signiert, trips.close_proposal): signierter Anker wie im Klartext
+            closing = any(r["entity"] == "trip_period" and r["status"] in ("applied", "conflict") for r in results)
         else:
             results = apply_ops(db, tenant, access.user, req.ops,
                                 scope_roles=access.share_roles if access.vehicle_scope is not None else None)
-        maybe_anchor(db, tenant)
+        maybe_anchor(db, tenant, force=closing)
         db.commit()
     except SQLAlchemyError as e:
         # vorübergehend (Verbindung, Serialisierung, Sperre): nichts verwerfen, der Client wiederholt
@@ -747,39 +764,38 @@ def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
 
 # ---------- Auswertungen ----------
 @app.get("/api/t/{tenant}/vehicles")
-def list_vehicles(access: TenantAccess, db: DB):
-    _plain_only(access)
-    q = select(models.Vehicle).where(models.Vehicle.tenant_id == access.tenant.id, models.Vehicle.deleted.is_(False))
-    if access.vehicle_scope is not None:
-        q = q.where(models.Vehicle.id.in_(sorted(access.vehicle_scope)))
-    kms = current_km_by_vehicle(db, access.tenant.id)
+def list_vehicles(request: Request, access: TenantAccess, db: DB):
+    src = _source(request, db, access)
+    kms = src.current_km_by_vehicle(access.vehicle_scope)
     return [{"id": v.id, "name": v.name, "plate": v.plate, "current_km": max(v.initial_km, kms.get(v.id, 0))}
-            for v in db.scalars(q.order_by(models.Vehicle.name))]
+            for v in src.vehicles(access.vehicle_scope)]
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/stats", response_model=schemas.Stats)
-def get_stats(vid: VehicleId, access: TenantAccess, db: DB):
-    _plain_only(access)
-    return vehicle_stats(_vehicle_or_404(db, access, vid, allow_deleted=True))
+def get_stats(vid: VehicleId, request: Request, access: TenantAccess, db: DB):
+    src = _source(request, db, access)
+    return vehicle_stats(_vehicle_or_404(src, access, vid, allow_deleted=True))
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/report.pdf", response_class=Response)
 def get_report(
     vid: VehicleId,
+    request: Request,
     access: TenantAccess,
     db: DB,
     date_from: Annotated[dt.date | None, Query(alias="from")] = None,
     date_to: Annotated[dt.date | None, Query(alias="to")] = None,
 ):
-    _plain_only(access)
+    src = _source(request, db, access)
     _report_rate(access)
     date_from, date_to = _period(date_from, date_to)
-    _vehicle_or_404(db, access, vid, allow_deleted=True, children=False)
+    _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
     _anchor_and_release(db, access)
     with pdf_slot(), snapshot_session() as s:
         tenant = s.get(models.Tenant, access.tenant.id)
-        data = _vehicle_or_404(s, access, vid, allow_deleted=True)
-        pdf = build_report(s, tenant, data, date_from, date_to, access.user.name)
+        src = _source(request, s, access)
+        data = _vehicle_or_404(src, access, vid, allow_deleted=True)
+        pdf = build_report(s, tenant, data, date_from, date_to, access.user.name, src=src)
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": content_disposition(
                         f"Fahrzeugbuch_{data.vehicle.name}_{date_from}_{date_to}.pdf")})
@@ -792,30 +808,39 @@ MonthQ = Annotated[str | None, Query(max_length=7)]
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips/check")
-def trips_check(vid: VehicleId, access: TenantAccess, db: DB, month: Annotated[str, Query(max_length=7)]):
+def trips_check(vid: VehicleId, request: Request, access: TenantAccess, db: DB,
+                month: Annotated[str, Query(max_length=7)]):
     """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden).
     Teil des Monatsabschlusses → nicht im Fahrzeug-Scope."""
-    _plain_only(access)
+    src = _source(request, db, access)
     _deny_scope(access)
     first, last = month_bounds(_month(month))
-    data = _vehicle_or_404(db, access, vid, allow_deleted=True, date_from=first, date_to=last, children=False)
-    return check_month(db, access.tenant, data, month)
+    data = _vehicle_or_404(src, access, vid, allow_deleted=True, date_from=first, date_to=last, children=False)
+    return check_month(db, access.tenant, data, month, src=src)
 
 
 @app.post("/api/t/{tenant}/vehicles/{vid}/periods/{month}/close")
-def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, access: TenantAccess, db: DB,
-                 background: BackgroundTasks):
+def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, request: Request, access: TenantAccess,
+                 db: DB, background: BackgroundTasks):
     """Monatsabschluss (nur abgelaufene Monate, lokale Zeit): Fahrten sperren, Namen einfrieren,
-    Abschluss ins Journal, signierten Anker erzwingen."""
-    _plain_only(access)
+    Abschluss ins Journal, signierten Anker erzwingen.
+    Verschlüsseltes Fahrzeugbuch: gleiche Prüfungen, aber nur ein Vorschlag (`sign_required`, trips.close_proposal):
+    abschliessen = der Client signiert den trip_period und schickt ihn per Sync (docs/KONZEPT-E2E.md 0.9)."""
+    src = _source(request, db, access)
     _deny_scope(access)
     _require_write(access)
     first, last = month_bounds(_month(month))
     if month >= current_month():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "Nur abgelaufene Monate können abgeschlossen werden")
+    if src.encrypted:
+        _vehicle_or_404(src, access, vid, date_from=first, date_to=last, children=False)
+        try:
+            return close_proposal(src, access.user, vid, month, req.force, req.reason)
+        except PeriodError as e:
+            raise HTTPException(status.HTTP_409_CONFLICT, e.detail) from e
     tenant = _locked_tenant(db, access)
-    data = _vehicle_or_404(db, access, vid, date_from=first, date_to=last, children=False)
+    data = _vehicle_or_404(src, access, vid, date_from=first, date_to=last, children=False)
     try:
         result = close_period(db, tenant, access.user, data, month, req.force, req.reason)
     except PeriodError as e:
@@ -831,69 +856,80 @@ def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, ac
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/logbook.pdf", response_class=Response)
-def get_logbook(vid: VehicleId, access: TenantAccess, db: DB, month: MonthQ = None,
+def get_logbook(vid: VehicleId, request: Request, access: TenantAccess, db: DB, month: MonthQ = None,
                 date_from: DateFrom = None, date_to: DateTo = None):
-    _plain_only(access)
+    src = _source(request, db, access)
     _report_rate(access)
     if month is None and date_from is None and date_to is None:
         month = current_month()
     date_from, date_to = _period(date_from, date_to, month, max_days=LOGBOOK_MAX_DAYS)
-    _vehicle_or_404(db, access, vid, allow_deleted=True, children=False)
+    _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
     _anchor_and_release(db, access)
     with pdf_slot(), snapshot_session() as s:
         tenant = s.get(models.Tenant, access.tenant.id)
-        data = _vehicle_or_404(s, access, vid, allow_deleted=True, children=False)
+        src = _source(request, s, access)
+        data = _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
         pdf = build_logbook(s, tenant, data, date_from, date_to, access.user.name,
-                            mask_private=access.masked, own_sub=access.own_sub)
+                            mask_private=access.masked, own_sub=access.own_sub, src=src)
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": content_disposition(
         f"Fahrtenbuch_{data.vehicle.name}_{month or f'{date_from}_{date_to}'}.pdf")})
 
 
 def _csv_rows(access: Access, vid: str, date_from: dt.date, date_to: dt.date):
-    """CSV blockweise aus einem Snapshot (Sitzung lebt bis zum letzten Block)."""
+    """CSV blockweise aus einem Snapshot (Sitzung lebt bis zum letzten Block; nur Klartext)."""
     with snapshot_session() as s:
         tenant = s.get(models.Tenant, access.tenant.id)
-        data = _vehicle_or_404(s, access, vid, allow_deleted=True, children=False)
+        src = DbSource(s, access.tenant.id)
+        data = _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
         yield from iter_trips_csv(s, tenant, data, date_from, date_to, mask_private=access.masked,
-                                  own_sub=access.own_sub)
+                                  own_sub=access.own_sub, src=src)
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips.csv", response_class=Response)
-def get_trips_csv(vid: VehicleId, access: TenantAccess, db: DB, date_from: DateFrom = None, date_to: DateTo = None):
-    _plain_only(access)
+def get_trips_csv(vid: VehicleId, request: Request, access: TenantAccess, db: DB, date_from: DateFrom = None,
+                  date_to: DateTo = None):
+    """Klartext: blockweise gestreamt. Verschlüsselt: vollständig im Speicher erzeugt (höchstens LOGBOOK_MAX_DAYS),
+    damit fehlende Schlüssel bzw. ungültige Einträge als Fehlerstatus statt als abgebrochener Download ankommen."""
+    src = _source(request, db, access)
     _report_rate(access)
     date_from, date_to = _period(date_from, date_to, max_days=LOGBOOK_MAX_DAYS)
-    name = _vehicle_or_404(db, access, vid, allow_deleted=True, children=False).vehicle.name
+    data = _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
+    headers = {"Content-Disposition": content_disposition(f"Fahrten_{data.vehicle.name}_{date_from}_{date_to}.csv")}
+    if src.encrypted:
+        body = trips_csv(db, access.tenant, data, date_from, date_to, mask_private=access.masked,
+                         own_sub=access.own_sub, src=src)
+        _release(db)
+        return Response(body, media_type="text/csv; charset=utf-8", headers=headers)
     _release(db)
     return StreamingResponse(_csv_rows(access, vid, date_from, date_to), media_type="text/csv; charset=utf-8",
-                             headers={"Content-Disposition": content_disposition(
-                                 f"Fahrten_{name}_{date_from}_{date_to}.csv")})
+                             headers=headers)
 
 
 YearQ = Annotated[int | None, Query(ge=2000, le=2100)]
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report")
-def get_year_report(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
-    _plain_only(access)
+def get_year_report(vid: VehicleId, request: Request, access: TenantAccess, db: DB, year: YearQ = None):
+    src = _source(request, db, access)
     _deny_scope(access)
     _report_rate(access)
-    data = _vehicle_or_404(db, access, vid, allow_deleted=True)
-    return year_report(db, access.tenant, data, year or today().year)
+    data = _vehicle_or_404(src, access, vid, allow_deleted=True)
+    return year_report(db, access.tenant, data, year or today().year, src=src)
 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report.pdf", response_class=Response)
-def get_year_report_pdf(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
-    _plain_only(access)
+def get_year_report_pdf(vid: VehicleId, request: Request, access: TenantAccess, db: DB, year: YearQ = None):
+    src = _source(request, db, access)
     _deny_scope(access)
     _report_rate(access)
     year = year or today().year
-    _vehicle_or_404(db, access, vid, allow_deleted=True, children=False)
+    _vehicle_or_404(src, access, vid, allow_deleted=True, children=False)
     _anchor_and_release(db, access)
     with pdf_slot(), snapshot_session() as s:
         tenant = s.get(models.Tenant, access.tenant.id)
-        data = _vehicle_or_404(s, access, vid, allow_deleted=True)
-        pdf = build_year_report(s, tenant, year_report(s, tenant, data, year), access.user.name)
+        src = _source(request, s, access)
+        data = _vehicle_or_404(src, access, vid, allow_deleted=True)
+        pdf = build_year_report(s, tenant, year_report(s, tenant, data, year, src=src), access.user.name, src=src)
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": content_disposition(
         f"Jahresbericht_{data.vehicle.name}_{year}.pdf")})
 
@@ -1036,10 +1072,12 @@ def get_attachment_blob(aid: AttachmentId, access: TenantAccess, db: DB):
 
 # ---------- Revisionssicherheit ----------
 @app.get("/api/t/{tenant}/history/{entity}/{eid}", response_model=list[schemas.RevisionOut])
-def get_history(entity: str, eid: str, access: TenantAccess, db: DB):
+def get_history(entity: str, eid: str, request: Request, access: TenantAccess, db: DB):
     """Revisionsverlauf eines Objekts. Leserolle: Privatmaskierung. Fahrzeug-Scope: nur Objekte der
-    freigegebenen Fahrzeuge (sonst 404, auch Orte/Kunden/Regeln), fremde Fahrten in allen Ständen maskiert."""
-    _plain_only(access)
+    freigegebenen Fahrzeuge (sonst 404, auch Orte/Kunden/Regeln), fremde Fahrten in allen Ständen maskiert.
+    Verschlüsselt: Revisionen mit den Schlüsseln der Anfrage entschlüsselt (wraps aus revision_wraps), Ausgabe wie
+    im Klartext; Revisionen aus der Klartext-Zeit vor der Umstellung bleiben Klartext."""
+    src = _source(request, db, access)
     if entity not in ENTITIES:
         raise _not_found("Unbekannter Objekttyp")
     eid = _uuid_or_404(eid, "Objekt nicht gefunden")
@@ -1047,21 +1085,23 @@ def get_history(entity: str, eid: str, access: TenantAccess, db: DB):
     obj = db.get(model, eid)
     if obj is not None and obj.tenant_id != access.tenant.id:
         obj = None
-    foreign = False
-    if access.vehicle_scope is not None:
-        if obj is None or not shares.readable(db, access.tenant.id, entity, obj, access.vehicle_scope):
-            raise _not_found("Objekt nicht gefunden")
-        foreign = entity == "trip" and obj.driver_sub != access.user.sub
+    if access.vehicle_scope is not None and (
+            obj is None or not shares.readable(db, access.tenant.id, entity, obj, access.vehicle_scope)):
+        raise _not_found("Objekt nicht gefunden")
+    current = src.get(model, eid) if obj is not None and src.encrypted else obj      # Inhalt (entschlüsselt)
+    foreign = access.vehicle_scope is not None and entity == "trip" and (
+        current is None or current.driver_sub != access.user.sub)
     q = select(models.Revision).where(
         models.Revision.tenant_id == access.tenant.id,
         models.Revision.entity == entity,
         models.Revision.entity_id == eid,
     ).order_by(models.Revision.seq)
-    out = [{**{f: getattr(r, f) for f in schemas.RevisionOut.model_fields if f != "data"},
-            "data": json.loads(r.data)} for r in db.scalars(q)]
+    revs = list(db.scalars(q))
+    out = [{**{f: getattr(r, f) for f in schemas.RevisionOut.model_fields if f != "data"}, "data": d}
+           for r, d in zip(revs, src.revision_data(revs), strict=True)]
     if (access.masked or foreign) and out:
         # Leserolle: ist das Objekt heute privat, werden auch ältere Stände maskiert
-        force = obj is not None and privacy.is_private(entity, snapshot(obj, schema))
+        force = current is not None and privacy.is_private(entity, snapshot(current, schema))
         for r in out:
             r["data"] = privacy.view(entity, r["data"], mask_private=access.masked, foreign=foreign, force=force)
     return out
@@ -1133,15 +1173,16 @@ def audit_anchors(access: TenantAccess, db: DB,
 
 # ---------- Gemeinsames Bewirtschaften: Aktivität, Mitglieder ----------
 @app.get("/api/t/{tenant}/activity", response_model=schemas.ActivityList)
-def get_activity(access: TenantAccess, db: DB,
+def get_activity(request: Request, access: TenantAccess, db: DB,
                  limit: Annotated[int, Query(ge=1, le=ACTIVITY_MAX)] = ACTIVITY_LIMIT,
                  before_seq: Annotated[int | None, Query(ge=1)] = None):
     """Letzte Änderungen (neueste zuerst) als Kurztexte; weiter mit before_seq=next_before_seq.
-    Leserolle: Privatfahrten maskiert („Privatfahrt · 22 km“)."""
-    _plain_only(access)
+    Leserolle: Privatfahrten maskiert („Privatfahrt · 22 km“). Verschlüsselt: Inhalte der Revisionen und
+    nachgeschlagene Orte/Fahrten mit den Schlüsseln der Anfrage (Maskierung nach Schlüsselstufe wie oben)."""
+    src = _source(request, db, access)
     _deny_scope(access)
     _rate(access, "activity", "RATE_ACTIVITY", 60)
-    return activity(db, access.tenant.id, limit, before_seq, mask=access.masked)
+    return activity(db, access.tenant.id, limit, before_seq, mask=access.masked, src=src)
 
 
 def _manageable(access: Access) -> bool:

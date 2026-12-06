@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app import crypto_v1 as cv
 from app import e2e_sync, models
 from app.db import SessionLocal
+from app.vault import KEYS_MISSING
 
 from .conftest import T, op, sync, uid
 from .test_e2e_infra import (  # noqa: F401  (Fixtures)
@@ -201,7 +202,7 @@ def test_full_migration(plain, client):
     assert client.post(f"{M}/abort", headers=ADMIN).status_code == 409
     assert client.post(f"{M}/start", headers=ADMIN).status_code == 409
 
-    # danach: Umschläge im Pull, Chiffrat als Datei, Klartext abgelehnt, Auswertungen 501, Integrität OK
+    # danach: Umschläge im Pull, Chiffrat als Datei, Klartext abgelehnt, Auswertungen ohne Schlüssel 428, Integrität OK
     ch = client.get(f"{T}/changes", headers=ADMIN).json()
     trips = {t["id"]: t for t in ch["trips"]}
     assert trips[ids["trip"]]["env"] == by_id_env(rows, ids["trip"], items) and trips[ids["trip"]]["period"] == LAST
@@ -209,7 +210,8 @@ def test_full_migration(plain, client):
     assert client.get(blob_url, headers=ADMIN).content == cipher
     r = client.post(f"{T}/sync", json={"ops": [op("customer", uid(), {"name": "X"})]}, headers=ADMIN)
     assert r.status_code == 409 and r.json()["detail"] == e2e_sync.PLAINTEXT_REJECTED
-    assert client.get(f"{T}/vehicles/{A}/stats", headers=ADMIN).status_code == 501
+    r = client.get(f"{T}/vehicles/{A}/stats", headers=ADMIN)
+    assert r.status_code == 428 and r.json()["detail"] == KEYS_MISSING
     result = verify(client)
     assert result["ok"] and result["blobs_checked"] == 1, result
     # abgeschlossener Monat aus dem Klartext-Zeitraum sperrt weiter (Metadaten trip_periods.month)

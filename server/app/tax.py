@@ -18,14 +18,14 @@ import datetime as dt
 import os
 from dataclasses import dataclass
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models
 from .schemas import TRIP_CATEGORIES
+from .source import DbSource
 from .stats import VehicleData
 from .timeutil import local_month
-from .trips import trip_km, trips_between
+from .trips import trip_km
 
 NOTE_A = "[A] Default gemäss Konzept Fahrtenbuch, mit Treuhand bestätigen"
 DISCLAIMER = ("Annahmen gemäss Konzept, mit Treuhand bestätigen. Die Berechnungen sind Hilfsgrössen und "
@@ -95,13 +95,12 @@ KEYS = ("km_rate", "commute_rate", "cap_federal", "cap_canton", "private_share_p
         "vat_rate")
 
 
-def resolve_params(db: Session, tenant_id: int, year: int) -> dict[str, Param]:
+def resolve_params(db: Session, tenant_id: int, year: int, src=None) -> dict[str, Param]:
     """Alle Schlüssel für ein Jahr auflösen: jüngster Jahrgang ≤ `year`, darin tenant > canton:XX > federal >
     Default (s. Modul-Docstring). Werte aus einem Vorjahr erhalten in `note` den Hinweis «Wert von … übernommen»."""
     kt = canton()
     rank = {"tenant": 0, **({f"canton:{kt}": 1} if kt else {}), "federal": 2}
-    rows = db.scalars(select(models.TaxParam).where(
-        models.TaxParam.tenant_id == tenant_id, models.TaxParam.year <= year, models.TaxParam.deleted.is_(False)))
+    rows = (src or DbSource(db, tenant_id)).tax_params(year)
     best: dict[str, tuple[tuple[int, int, int], models.TaxParam]] = {}
     for r in rows:
         if r.scope not in rank:
@@ -131,14 +130,15 @@ def _r(v: float | None, d: int = 2) -> float | None:
     return None if v is None else round(v, d)
 
 
-def year_report(db: Session, tenant: models.Tenant, data: VehicleData, year: int) -> dict:
+def year_report(db: Session, tenant: models.Tenant, data: VehicleData, year: int, src=None) -> dict:
+    src = src or DbSource(db, tenant.id)
     v = data.vehicle
     ownership = v.ownership or "private"
     method = v.private_use_method or "flat"
-    params = resolve_params(db, tenant.id, year)
+    params = resolve_params(db, tenant.id, year, src)
     warnings: list[str] = []
 
-    trips = trips_between(db, tenant.id, v.id, dt.date(year, 1, 1), dt.date(year, 12, 31))
+    trips = src.trips_between(v.id, dt.date(year, 1, 1), dt.date(year, 12, 31))
     km = {c: 0.0 for c in TRIP_CATEGORIES}
     for t in trips:
         km[t.category] += trip_km(t)
