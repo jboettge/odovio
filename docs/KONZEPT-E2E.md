@@ -1,6 +1,76 @@
-# Konzept: Ende-zu-Ende-Verschlüsselung der Kundendaten
+# Konzept: Verschlüsselung der Kundendaten
 
-Stand 06.12.2026 – Entwurf, nichts umgesetzt. Ergänzt [KONZEPT-ABO.md](KONZEPT-ABO.md). Entscheide offen (Kap. 12).
+Stand 06.12.2026 – Entwurf, nichts umgesetzt. Ergänzt [KONZEPT-ABO.md](KONZEPT-ABO.md). Entscheide offen (Kap. 0.7 und 12).
+
+## 0. Empfehlung: voller Funktionsumfang mit Schlüsseln beim Kunden (Variante B)
+
+Kap. 1–12 beschreiben **Variante A** (strikte Ende-zu-Ende-Verschlüsselung): maximal sicher, aber ohne Server-PDF,
+Server-KI, Routing und vorerst ohne Web. **Variante B** behält alle Funktionen und schützt fast genauso gut.
+Schlüssel, Signaturen, Einladungen und Wiederherstellung aus Variante A (Kap. 4–6) gelten unverändert.
+
+### 0.1 Prinzip
+
+- **Gespeichert wird nur Chiffrat**: Datenbank, Revisionen, Backups, S3-Belege.
+- **Der Schlüssel liegt beim Kunden**, nicht auf dem Server. Der Client schickt ihn mit jeder Anfrage mit, für den Server
+  verschlüsselt (HPKE an einen Prozess-Schlüssel des Servers, nicht im Klartext im Header).
+- **Klartext nur im Arbeitsspeicher**, nur während der Anfrage eines berechtigten Benutzers. Danach verworfen.
+  Der Server braucht nie Daten ohne anwesenden Benutzer: Integritätsprüfung läuft über Chiffrat, Erinnerungen auf dem Gerät,
+  Paperless-Ablage beim Monatsabschluss in der Anfrage des Benutzers.
+- **Rollen über Schlüsselstufen** (wie Kap. 5): Wer *Lesen* hat oder ein geteiltes Fahrzeug nutzt, schickt nur die Schlüssel seiner Stufe mit.
+  Auch ein kompromittierter Server sieht während dieser Anfrage keine Privatfahrt-Details oder fremden Orte.
+- **Jeder Eintrag vom Autor signiert** (Ed25519): der Server kann nichts unbemerkt fälschen oder unterschieben.
+
+### 0.2 Vergleich
+
+| Szenario | heute | Variante B (empfohlen) | Variante A (strikt) |
+|---|---|---|---|
+| Datenbank, Backup, S3 gestohlen | alles lesbar | nur Chiffrat | nur Chiffrat |
+| Server übernommen, Angreifer liest mit | alle Mandanten | nur Mandanten, die **während** der Übernahme aktiv sind, nur in der Stufe des Benutzers | nichts (App); Web nur bei Variante C |
+| Einträge fälschen | möglich | erkennbar (Signatur) | erkennbar (Signatur) |
+| Betreiber/Insider | alles | nur durch Code-Änderung und nur aktive Mandanten, erschwert durch signierte Images (0.4) | nichts |
+| Funktionen | alle | **alle**, Web inklusive | eingeschränkt |
+| Aufwand | – | ca. 3–4 Monate | ca. 4–5 Monate + Web |
+
+### 0.3 Schlüssel entsperren ohne Komfortverlust
+
+- **Passkey mit PRF-Erweiterung** (iOS 18+, Safari 18+, Chrome): aus dem Passkey wird ein Schlüssel abgeleitet, der den Kontoschlüssel entsperrt.
+  Passkeys synchronisieren über den iCloud-Schlüsselbund bzw. Passwortmanager → neues Gerät oder Browser ohne QR-Code und ohne Code-Eingabe.
+- Ersatzweise: Gerät koppeln per QR-Code oder Wiederherstellungscode (Notfallblatt, Kap. 4).
+- Im Browser liegt der Kontoschlüssel als nicht exportierbarer `CryptoKey` in IndexedDB, beim Abmelden gelöscht.
+
+### 0.4 Härtung ohne Funktionsverlust
+
+| Massnahme | Wirkung |
+|---|---|
+| TLS bis in den Pod (Caddy auf OPNsense leitet heute HTTP ins LAN weiter → neu: HTTPS zum Ingress oder TLS-Passthrough) | kein Klartext im internen Netz |
+| Schlüssel-Header und Request-Bodies nie loggen (Caddy, Uvicorn, Fehlerberichte); Swap und Core-Dumps aus | keine Schlüssel/Daten in Logs |
+| Interne Dienste (vLLM, OSRM, Photon) ohne Request-Logging, nur aus dem odovio-Namespace erreichbar (NetworkPolicy) | Klartext nur flüchtig |
+| KI-Anfragen weiter ohne Privatfahrten und Koordinaten (heute schon) | Datensparsamkeit |
+| Signierte Images (cosign), Argo CD nimmt nur signierte Images, reproduzierbare Builds | Code-Änderung durch Angreifer oder Insider fällt auf |
+| Prozess-Schlüssel des Servers (HPKE) nur im Speicher, bei jedem Start neu, öffentlicher Teil signiert ausgeliefert | mitgeschnittene Anfragen später nicht entschlüsselbar |
+| Später: Confidential VM (AMD SEV-SNP, EPYC ab Milan; Unterstützung in Proxmox prüfen) mit Remote Attestation – Clients geben Schlüssel nur an nachgewiesen unveränderten Server-Code | schützt auch gegen Host/Hypervisor und unbemerkte Code-Änderung, nähert sich Variante A |
+
+### 0.5 Datenmodell
+
+- Fachtabellen: Metadaten im Klartext (`id`, `tenant_id`, `vehicle_id`, `version`, `deleted`, `last_seq`, Monat), Inhalt als Umschlag (`core`, `detail`, Signatur) wie Kap. 5.
+- Abfragen nach Inhalt (Datum, Kategorie, km) laufen nach dem Entschlüsseln im Speicher. Mandanten sind klein (einige tausend Einträge) → je Anfrage vertretbar, Zwischenspeicher nur im Prozess und nur für die Dauer der Anfrage.
+- Hash-Kette über die Umschläge, signierte Anker wie heute.
+
+### 0.6 Umsetzung (grob)
+
+| Phase | Inhalt | Aufwand |
+|---|---|---|
+| 1 | Krypto-Kern App + Web (Kap. 4), Passkey-PRF, Notfallblatt | 3–4 Wochen |
+| 2 | Server: Datenzugriffsschicht (ent-/verschlüsseln), Migration der Fachtabellen auf Umschläge, HPKE-Schlüsselübergabe | 4–5 Wochen |
+| 3 | Signaturen, Mitgliederkette, Einladungen mit Geheimnis im `#`-Teil, Schlüsselstufen für Lesen/Freigaben | 3 Wochen |
+| 4 | Härtung 0.4 (TLS bis Pod, Logs, signierte Images), externes Review | 2–3 Wochen |
+
+### 0.7 Entscheide (Jakob)
+
+1. Variante B als Standard für alle Kundenmandanten (empfohlen)? Variante A später als Option «Maximaler Schutz»?
+2. Entsperren per Passkey mit Wiederherstellungscode als Ersatz (empfohlen)?
+3. Confidential VM (SEV-SNP) als spätere Ausbaustufe prüfen: welche EPYC-Generation läuft im Proxmox-Host?
+4. Interne j-mb-Mandanten ebenfalls auf Variante B (geringer Zusatzaufwand, sobald B existiert)?
 
 ## 1. Ziel und Bedrohungsmodell
 

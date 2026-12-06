@@ -1,7 +1,7 @@
 # Konzept: Abo (App Store / Stripe) mit Anlegen von Mandanten
 
 Stand 06.12.2026 – Entwurf, nichts umgesetzt. Entscheide offen (Kap. 11).
-Kundendaten Ende-zu-Ende verschlüsselt: [KONZEPT-E2E.md](KONZEPT-E2E.md) (ersetzt dort die serverseitige Verarbeitung).
+Verschlüsselung der Kundendaten: [KONZEPT-E2E.md](KONZEPT-E2E.md) (Empfehlung: Variante B, Kap. 0).
 
 ## 1. Ziel
 
