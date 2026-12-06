@@ -605,4 +605,16 @@ final class CarConnectionMonitor {
     private func saveDevices() {
         UserDefaults.standard.set(try? JSONEncoder().encode(devices), forKey: Keys.devices)
     }
+
+    #if DEBUG
+    /// Nur Screenshots/Demo: Modus, gelernte Geräte und Fahrzeug für CarPlay nur im Speicher vorgeben
+    /// (nicht gespeichert – andere Demo-Screens zeigen den gespeicherten Stand).
+    func demoSetUp(mode: CarDetectionMode, devices: [CarDevice], carPlayVehicleId: String?) {
+        self.devices = devices
+        self.mode = mode
+        self.carPlayVehicleId = carPlayVehicleId
+        UserDefaults.standard.removeObject(forKey: Keys.mode)
+        UserDefaults.standard.removeObject(forKey: Keys.carPlayVehicle)
+    }
+    #endif
 }

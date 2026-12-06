@@ -402,6 +402,27 @@ struct DemoScanScreen: View {
     }
 }
 
+/// Seite der laufenden Fahrt (wie in «Fahrten bestätigen») mit eingetragenem Kilometerstand Ende; Live-Distanz
+/// und Startzeit gibt `demoSetRecording` vor (ohne GPS).
+@MainActor
+struct DemoRunningTripScreen: View {
+    @Environment(TenantStore.self) private var store
+    let vehicle: Vehicle
+    @State private var input = ""
+
+    var body: some View {
+        RunningTripPage(vehicle: vehicle, input: $input, ending: false, preview: true) { _ in }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Fahrten bestätigen")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                TripCoordinator.shared.demoSetRecording(vehicleId: vehicle.id)
+                // abgelesen: 13 km seit Beginn (GPS live 12.4 km) – plausibel, kein Hinweis
+                input = String(store.lastKnownKm(for: vehicle.id) + 13)
+            }
+    }
+}
+
 extension Demo {
     /// Screens im Lokalmodus („Nur auf diesem iPhone“)
     static let localScreens: Set<String> = ["local-list", "local-settings", "migrate"]
@@ -470,6 +491,81 @@ extension Demo {
         ]
     }
 
+    // MARK: Fahrzeug teilen (nur Anzeige, ohne Server)
+
+    /// Einladungs-Token (43 Zeichen wie vom Server, aber erkennbar als Demo)
+    static let inviteToken = "DEMOx7Kq2Lp9Vn4sT8wYb3HmZc6Fj1Ga5Ud0EeWorNq"
+    static let inviteId = "13131313-1313-4313-8313-131313131313"
+
+    /// Eben erstellte Einladung «Bearbeiten», 7 Tage gültig (QR-Code wird lokal erzeugt).
+    static func createdInviteSample() -> CreatedVehicleInvite {
+        CreatedVehicleInvite(id: inviteId, token: inviteToken, url: "https://www.odovio.ch/einladung/\(inviteToken)",
+                             role: "write", expiresAt: Trip.isoString(Date().addingTimeInterval(7 * 86400)),
+                             vehicle: SharedVehicleSummary(id: vehicleId, name: "Skoda Octavia", plate: "ZH 123 456"))
+    }
+
+    /// Offene Einladungen (die eben erstellte und eine ältere «Nur lesen»).
+    static func openInvitesSample() -> [VehicleInviteInfo] {
+        let now = Date()
+        return [
+            VehicleInviteInfo(id: inviteId, role: "write", expiresAt: Trip.isoString(now.addingTimeInterval(7 * 86400)),
+                              createdAt: Trip.isoString(now), createdBy: "Jakob Brunner"),
+            VehicleInviteInfo(id: "14141414-1414-4414-8414-141414141414", role: "read",
+                              expiresAt: Trip.isoString(now.addingTimeInterval(2 * 86400)),
+                              createdAt: Trip.isoString(now.addingTimeInterval(-5 * 86400)), createdBy: "Jakob Brunner"),
+        ]
+    }
+
+    /// Aktive Freigaben des Fahrzeugs.
+    static func sharesSample() -> [VehicleShareInfo] {
+        [
+            VehicleShareInfo(id: "15151515-1515-4515-8515-151515151515", userName: "Marco Bernasconi", role: "write",
+                             createdAt: at("2026-09-14", 18, 5)),
+            VehicleShareInfo(id: "16161616-1616-4616-8616-161616161616", userName: "Sandra Keller", role: "read",
+                             createdAt: at("2026-10-28", 8, 40)),
+        ]
+    }
+
+    /// Vorschau beim Annehmen: Fahrzeug eines anderen Fahrzeugbuchs, Rolle «Bearbeiten».
+    static func invitePreviewSample() -> InvitePreview {
+        InvitePreview(tenant: SharedTenantSummary(slug: "familie-muster", name: "Familie Muster"),
+                      vehicle: SharedVehicleSummary(id: "17171717-1717-4717-8717-171717171717", name: "Ford Fiesta",
+                                                    plate: "ZH 345 678"),
+                      role: "write", expiresAt: Trip.isoString(Date().addingTimeInterval(6 * 86400)))
+    }
+
+    // MARK: Auto erkennen / Erkennungsprotokoll (nur Anzeige)
+
+    /// Gelernte Bluetooth-Geräte: Autoradio des Octavia und ein Leihwagen ohne Zuordnung.
+    static func carDevicesSample() -> [CarDevice] {
+        [
+            CarDevice(uid: "demo-bt-skoda", name: "Skoda BT", vehicleId: vehicleId),
+            CarDevice(uid: "demo-bt-fiesta", name: "Ford Fiesta", vehicleId: nil),
+        ]
+    }
+
+    /// Einträge des Erkennungsprotokolls (älteste zuerst): Start über Bluetooth, Ende nach dem Trennen.
+    static func detectionLogSample() -> [DetectionLogEntry] {
+        let today = Calendar.current.startOfDay(for: Date())
+        func stamp(_ hour: Int, _ minute: Int, _ second: Int, daysAgo: Int) -> Date {
+            today.addingTimeInterval(Double(hour * 3600 + minute * 60 + second - daysAgo * 86400))
+        }
+        let rows: [(Date, String)] = [
+            (stamp(17, 31, 2, daysAgo: 2), "Geweckt (Bewegung): «im Auto», aber keine Verbindung zum Auto – kein Start"),
+            (stamp(17, 31, 2, daysAgo: 2), "Route: Lautsprecher – kein Bluetooth-/CarPlay-Ausgang in der Route"),
+            (stamp(7, 38, 11, daysAgo: 1), "Audio-Route geändert: verbunden mit Skoda BT (Bluetooth «Skoda BT»)"),
+            (stamp(7, 38, 40, daysAgo: 1), "Bewegung: seit 30 s «im Auto» (App im Hintergrund)"),
+            (stamp(7, 38, 41, daysAgo: 1), "Bereitschaft: verbunden mit Skoda BT und «im Auto» → Start"),
+            (stamp(7, 38, 41, daysAgo: 1), "Fahrt gestartet (automatisch): «Skoda Octavia» über Bluetooth «Skoda BT»"),
+            (stamp(7, 39, 3, daysAgo: 1), "Aufzeichnung: erster GPS-Fix nach 22 s"),
+            (stamp(8, 2, 15, daysAgo: 1), "Audio-Route geändert: keine Verbindung zum Auto (Lautsprecher)"),
+            (stamp(8, 2, 15, daysAgo: 1), "Stopp-Signal: Auto getrennt – Fahrt endet nach 2 min, falls das Auto steht"),
+            (stamp(8, 4, 15, daysAgo: 1), "Fahrt beendet: Verbindung zum Auto getrennt"),
+            (stamp(8, 4, 16, daysAgo: 1), "Fahrt 07:38–08:04 beendet (18.2 km)"),
+        ]
+        return rows.map { DetectionLogEntry(at: $0.0, text: $0.1) }
+    }
+
     /// Zusammenfassung für den Bestätigungsdialog des Monatsabschlusses (November-Daten der Demo).
     @MainActor
     static func monthCloseSummary(_ store: TenantStore, vehicle: Vehicle) -> MonthCloseSummary {
@@ -524,6 +620,26 @@ struct DemoScreen: View {
                     NavigationStack { VehicleDetailView(vehicle: v, pane: .trips) }
                         .onAppear { TripCoordinator.shared.demoSetRecording(vehicleId: v.id) }
                 case "trip-review": ModalNavigation { TripReviewView(vehicle: v) }
+                case "running-trip": ModalNavigation { DemoRunningTripScreen(vehicle: v) }
+                case "share":
+                    ModalNavigation {
+                        VehicleShareView(vehicle: v, previewInvite: Demo.createdInviteSample(),
+                                         previewInvites: Demo.openInvitesSample(), previewShares: Demo.sharesSample())
+                    }
+                case "share-list":
+                    ModalNavigation {
+                        VehicleShareView(vehicle: v, previewInvites: Demo.openInvitesSample(),
+                                         previewShares: Demo.sharesSample())
+                    }
+                case "invite-preview": InviteFlowView(token: Demo.inviteToken, preview: Demo.invitePreviewSample())
+                case "car-detection":
+                    NavigationStack { CarDetectionSettingsView(store: store) }
+                        .onAppear {
+                            CarConnectionMonitor.shared.demoSetUp(mode: .carPlayAndBluetooth,
+                                                                  devices: Demo.carDevicesSample(),
+                                                                  carPlayVehicleId: Demo.busId)
+                        }
+                case "detection-log": NavigationStack { DetectionLogView(preview: Demo.detectionLogSample()) }
                 case "trip-form": TripFormView(vehicle: v, trip: store.trip(id: Demo.tripId(10)))
                 case "trip-new": TripFormView(vehicle: v, trip: nil)
                 case "gaps": ModalNavigation { GapListView(vehicle: v) }
