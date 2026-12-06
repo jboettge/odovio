@@ -1,6 +1,6 @@
 // OIDC (Keycloak) mit oidc-client-ts: Authorization Code + PKCE (S256), Token nur im sessionStorage,
 // automatische Erneuerung per Refresh-Token. Kein offline_access, kein Session-Monitor-iframe (CSP).
-import { UserManager, WebStorageStateStore, type User } from 'oidc-client-ts'
+import { ErrorResponse, UserManager, WebStorageStateStore, type User } from 'oidc-client-ts'
 import { reactive } from 'vue'
 import type { AuthConfig } from '../api/types'
 import type { TokenProvider } from '../api/client'
@@ -90,6 +90,22 @@ export async function completeLogin(): Promise<string> {
   authState.user = u
   const state = u.state as { returnTo?: unknown } | undefined
   return safeReturnTo(state?.returnTo)
+}
+
+/** Verständlicher Text für Fehler beim Abschluss der Anmeldung (Callback) – statt «Unerwarteter Fehler». */
+export function loginErrorText(e: unknown): string {
+  if (e instanceof ErrorResponse) {
+    const desc = e.error_description ? ` – ${e.error_description}` : ''
+    return `Keycloak meldet: ${e.error ?? 'Fehler'}${desc}`.slice(0, 300)
+  }
+  const msg = e instanceof Error ? e.message : String(e)
+  if (/no matching state/i.test(msg))
+    return 'Anmeldung nicht gefunden (abgelaufen, bereits verwendet oder auf einer anderen Adresse begonnen). ' +
+      'Bitte auf der Startseite erneut anmelden.'
+  if (e instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg))
+    return 'Keycloak nicht erreichbar (Netzwerk oder Sicherheitsrichtlinie). Details in der Browser-Konsole.'
+  if (/iss|issuer/i.test(msg)) return `Token passt nicht zum Aussteller (Issuer): ${msg}`.slice(0, 300)
+  return `Anmeldung fehlgeschlagen: ${msg}`.slice(0, 300)
 }
 
 /** Liegengebliebene Anmelde-/Abmelde-Zustände (z. B. nach end_session) entfernen. */

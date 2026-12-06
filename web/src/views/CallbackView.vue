@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { errorText } from '../store/toasts'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AlertBox from '../components/AlertBox.vue'
 import Loading from '../components/Loading.vue'
-import { completeLogin } from '../auth/oidc'
+import { completeLogin, loginErrorText } from '../auth/oidc'
 
 const router = useRouter()
 const error = ref<string | null>(null)
@@ -14,7 +13,8 @@ onMounted(async () => {
     const to = await completeLogin()
     await router.replace(to)
   } catch (e) {
-    error.value = errorText(e)
+    console.error('Anmeldung (Callback) fehlgeschlagen:', e)
+    error.value = loginErrorText(e)
   }
 })
 </script>
