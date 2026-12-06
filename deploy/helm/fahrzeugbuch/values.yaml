@@ -179,6 +179,10 @@ secrets:
     N8N_WEBHOOK_SECRET: ""
     # Bearer-Token für /metrics (ServiceMonitor), mind. 32 Zeichen (openssl rand -hex 32)
     METRICS_TOKEN: ""
+    # Verschlüsselung (Variante B): Geheimnis für den täglichen Server-Schlüssel (Odovio-Keys), 32 Byte b64url
+    # ohne Padding (openssl rand -base64 32 | tr '+/' '-_' | tr -d '='). Optional, aber bei mehreren Replikas/
+    # Workern nötig (sonst Zufallsschlüssel je Prozess). Wechsel macht nur laufende Anfragen ungültig.
+    CRYPTO_SERVER_MASTER: ""
   mountPath: /run/secrets/fahrzeugbuch
   # true: <NAME>_FILE (Datei-Mount); false: Wert direkt als Env (Fallback für Server ohne _FILE-Unterstützung)
   useFileEnv: true

@@ -28,6 +28,9 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddle
 
 from . import (
     config,
+    e2e,
+    e2e_api,
+    e2e_keys,
     geo,
     intel,
     logfilter,
@@ -111,6 +114,8 @@ async def lifespan(_: FastAPI):
         runtime.check()
         # Unsichere Konfiguration → Warnungen im Sicherheits-Log (config_warning); STRICT_CONFIG=1 → Abbruch
         security.check_config()
+    # Prozess-Schlüssel für Odovio-Keys: ungültiges CRYPTO_SERVER_MASTER → Abbruch, fehlend → Warnung (nur Dev)
+    e2e_keys.init()
     SHUTTING_DOWN.clear()
     _flag_on_sigterm()
     # Threadpool (sync-Endpunkte, DB, PDF): THREADPOOL_SIZE je Worker
@@ -255,6 +260,7 @@ app.add_middleware(security.JsonGuard)
 app.add_middleware(RequestGuard, max_body=int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024))),
                    max_upload=max_upload())
 app.include_router(intel.router)
+app.include_router(e2e_api.router)
 app.add_middleware(web.WebSecurityHeaders)
 app.add_middleware(security.SecurityMiddleware)
 app.add_middleware(metrics.MetricsMiddleware)
@@ -310,15 +316,18 @@ def _get_or_create_tenant(db: Session, slug: str) -> models.Tenant:
     return t
 
 
-def tenant_access(tenant: str, user: CurrentUser, db: DB) -> Access:
+def tenant_access(tenant: str, request: Request, user: CurrentUser, db: DB) -> Access:
     """Mitglied (Token-Gruppen) → voller Zugriff. Sonst aktive Fahrzeugfreigaben (bei jeder Anfrage aus der DB:
-    ein Entzug wirkt sofort) → Fahrzeug-Scope mit der Rolle der Freigabe. Sonst 403."""
+    ein Entzug wirkt sofort) → Fahrzeug-Scope mit der Rolle der Freigabe. Sonst 403.
+    Header `Odovio-Keys` (Variante B): Stufenschlüssel der Anfrage → request.state (app.e2e.request_keys)."""
     slug = tenant.lower()
     valid = len(slug) <= 64 and TENANT_SLUG.match(slug)
     role = user.tenants.get(slug) if valid else None
     if role is not None:
         security.set_tenant(slug)
-        return Access(_get_or_create_tenant(db, slug), role, user)
+        t = _get_or_create_tenant(db, slug)
+        e2e.load_request_keys(request, db, t, user.sub, role, member=True)
+        return Access(t, role, user)
     t = db.scalar(select(models.Tenant).where(models.Tenant.slug == slug)) if valid else None
     roles = shares.scope_roles(db, t.id, user.sub) if t is not None else {}
     if not roles:
@@ -329,6 +338,7 @@ def tenant_access(tenant: str, user: CurrentUser, db: DB) -> Access:
     best = None
     for r in roles.values():
         best = shares.higher(best, r)
+    e2e.load_request_keys(request, db, t, user.sub, best, member=False)
     return Access(t, best, user, vehicle_scope=frozenset(roles), share_roles=roles)
 
 

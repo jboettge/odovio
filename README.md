@@ -109,6 +109,7 @@ Dienste: `db` (PostgreSQL), `migrate` (einmalig je Deploy: Schema, Trigger, App-
 | `APP_DB_PASSWORD` | ja | App-Rolle `fahrzeugbuch_app`: kein Owner/Superuser, kein DELETE, Journal nur SELECT/INSERT |
 | `ANCHOR_SIGNING_KEY` | ja | Ed25519-Seed (Base64) für signierte Kettenanker und den Prüfstand – nicht in der DB, sichern! |
 | `ANCHOR_INTERVAL_MIN` | – | `60` (Anker nach Änderungen höchstens stündlich, zusätzlich bei jedem PDF) |
+| `CRYPTO_SERVER_MASTER` | – | Verschlüsselung (Variante B): Geheimnis des täglichen Server-Schlüssels für `Odovio-Keys`, 32 Byte b64url ohne Padding (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`); leer = Zufallsschlüssel je Prozess (nur Entwicklung, ein Worker) – bei mehreren Workern/Containern Pflicht |
 | `API_BIND` | – | `127.0.0.1`; für Caddy auf OPNsense: IP der Docker-VM + Firewall nur OPNsense |
 | `FORWARDED_ALLOW_IPS` | – | IP des Reverse Proxy, wie der Container sie sieht (Docker: meist Gateway des Netzes) |
 | `STRICT_CONFIG` | – | `1` (Standard): unsichere Konfiguration verhindert den Start |

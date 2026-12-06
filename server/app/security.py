@@ -699,7 +699,7 @@ def same_origin(origin: str, host_header: str | None) -> bool:
 
 
 CORS_METHODS = b"GET, POST, PUT, PATCH, DELETE"
-CORS_HEADERS = b"Authorization, Content-Type, X-Request-ID"
+CORS_HEADERS = b"Authorization, Content-Type, X-Request-ID, Odovio-Keys"
 CORS_EXPOSE = b"Content-Disposition, Retry-After, X-Request-ID"
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 

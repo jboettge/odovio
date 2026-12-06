@@ -391,6 +391,67 @@ class VehicleInvite(Base):
     revoked_at: Mapped[str | None] = mapped_column(String(32))
 
 
+# ---------- Verschlüsselung Variante B, Phase 2a (Alembic 0007, docs/KRYPTO-SPEC.md) ----------
+# Nur öffentliche Schlüssel, eingepackte Schlüssel und Signaturen – nie Klartext-Schlüssel. Kodierung b64url (Kap. 2).
+class AccountKey(Base):
+    """Öffentliche Kontoschlüssel einer Person (Kap. 3.1), je OIDC-`sub` genau einmal (Rotation folgt später)."""
+
+    __tablename__ = "account_keys"
+
+    sub: Mapped[str] = mapped_column(String(255), primary_key=True)
+    x25519_pk: Mapped[str] = mapped_column(String(64))
+    ed25519_pk: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[str] = mapped_column(String(32))     # UTC ISO-8601
+    updated_at: Mapped[str] = mapped_column(String(32))
+
+
+class AccountUnlock(Base):
+    """Eingepackter Kontoschlüssel (AKB) je Entsperrweg (Kap. 3.3): recovery | passkey | device.
+    Entfernen = `deleted_at` setzen und `blob` leeren (die App-Rolle hat kein DELETE); erneutes Hinterlegen belebt
+    die Zeile wieder. `last_used_at` wird (noch) nicht gepflegt."""
+
+    __tablename__ = "account_unlocks"
+    __table_args__ = (UniqueConstraint("sub", "method", "cred_id", name="uq_account_unlocks_cred"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    sub: Mapped[str] = mapped_column(String(255), index=True)
+    method: Mapped[str] = mapped_column(String(16))            # recovery | passkey | device
+    cred_id: Mapped[str] = mapped_column(String(255))          # recovery: ""
+    blob: Mapped[str | None] = mapped_column(String(512))      # b64(nonce ‖ AEAD(UWK, AKB)); None = entfernt
+    created_at: Mapped[str] = mapped_column(String(32))
+    last_used_at: Mapped[str | None] = mapped_column(String(32))
+    deleted_at: Mapped[str | None] = mapped_column(String(32))
+
+
+class KeyGrant(Base):
+    """Zuteilung eines Stufenschlüssels (Kap. 4.1), vom Zuteilenden signiert. Entzug = `revoked_at` setzen (kein
+    Löschen, keine Rotation); höchstens eine aktive Zuteilung je (Mandant, kid, Empfänger)."""
+
+    __tablename__ = "key_grants"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    kid: Mapped[str] = mapped_column(String(512))
+    recipient_sub: Mapped[str] = mapped_column(String(255), index=True)
+    hpke: Mapped[str] = mapped_column(String(256))             # b64(enc ‖ ct)
+    granter_sub: Mapped[str] = mapped_column(String(255))
+    sig: Mapped[str] = mapped_column(String(128))              # b64(Ed25519)
+    created_at: Mapped[str] = mapped_column(String(32))
+    revoked_at: Mapped[str | None] = mapped_column(String(32))
+
+
+class TenantCrypto(Base):
+    """Verschlüsselungsstand je Mandant: `mode` plain | migrating | encrypted; `gens` = JSON {Stufe: aktuelle gen}
+    (höchste zugeteilte Generation je Stufe)."""
+
+    __tablename__ = "tenant_crypto"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), default="plain", server_default="plain")
+    gens: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[str] = mapped_column(String(32))
+
+
 # ---------- zusammengesetzte Indizes ----------
 # Pull (`/changes`): je Tabelle WHERE tenant_id = ? AND last_seq > ? ORDER BY last_seq
 SYNCED_MODELS = (Vehicle, OdometerReading, FuelEntry, Maintenance, MaintenanceItem, MaintenanceMaterial,
@@ -405,3 +466,8 @@ Index("ix_anchors_tenant_seq", Anchor.tenant_id, Anchor.seq)
 ACTIVE_SHARE = text("revoked_at IS NULL")
 Index("uq_vehicle_shares_active", VehicleShare.tenant_id, VehicleShare.vehicle_id, VehicleShare.user_sub, unique=True,
       sqlite_where=ACTIVE_SHARE, postgresql_where=ACTIVE_SHARE)
+# höchstens eine aktive Zuteilung je (Mandant, kid, Empfänger); Suche je Stufe (Alembic 0007)
+ACTIVE_GRANT = text("revoked_at IS NULL")
+Index("uq_key_grants_active", KeyGrant.tenant_id, KeyGrant.kid, KeyGrant.recipient_sub, unique=True,
+      sqlite_where=ACTIVE_GRANT, postgresql_where=ACTIVE_GRANT)
+Index("ix_key_grants_tenant_kid", KeyGrant.tenant_id, KeyGrant.kid)

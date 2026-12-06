@@ -17,7 +17,8 @@ Schema-Versionen: Alembic (server/alembic, Baseline-Revision 0001 = Schema inkl.
   0002 = created_by/updated_by aller synchronisierten Tabellen, idempotent; 0003 = Index anchors(tenant_id, seq),
   auf PostgreSQL CONCURRENTLY; 0004 = Tabelle verify_checkpoints (Prüfstand der inkrementellen Integritätsprüfung),
   idempotent; 0005 = vehicles.vin (VIN/Fahrgestellnummer, nullable), idempotent; 0006 = Tabellen vehicle_shares/
-  vehicle_invites (Fahrzeug teilen), idempotent).
+  vehicle_invites (Fahrzeug teilen), idempotent; 0007 = Tabellen account_keys/account_unlocks/key_grants/
+  tenant_crypto (Verschlüsselung Variante B, Phase 2a), idempotent, compatible_with_previous).
   neue DB                      → alembic upgrade head
   Bestand ohne alembic_version → fehlende Spalten/Tabellen/Indizes nachrüsten, auf Baseline stempeln,
                                  dann upgrade head

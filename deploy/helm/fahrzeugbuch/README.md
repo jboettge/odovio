@@ -30,7 +30,10 @@ helm upgrade --install fahrzeugbuch deploy/helm/fahrzeugbuch -n $NS \
 Pflicht: `config.OIDC_ISSUER`, `database.host`, DB-Passwörter (`database.existingSecret`, Schlüssel
 `app-password`/`owner-password`, Owner optional getrennt in `database.existingOwnerSecret`), bei
 `STRICT_CONFIG=1` (Default) `ANCHOR_SIGNING_KEY`. Weitere App-Geheimnisse (`KC_ADMIN_CLIENT_SECRET`, `VLLM_API_KEY`,
-`N8N_WEBHOOK_SECRET`, `METRICS_TOKEN`) ins App-Secret und in `secrets.existingSecretKeys` eintragen.
+`N8N_WEBHOOK_SECRET`, `METRICS_TOKEN`, `CRYPTO_SERVER_MASTER`) ins App-Secret und in `secrets.existingSecretKeys`
+eintragen. `CRYPTO_SERVER_MASTER` (Verschlüsselung Variante B, 32 Byte b64url ohne Padding:
+`openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`) ist optional, mit mehreren Replikas oder Workern aber nötig –
+ohne leitet jeder Prozess einen eigenen Zufallsschlüssel ab und `Odovio-Keys` scheitert auf den anderen.
 
 **NetworkPolicy ist standardmässig an** (`networkPolicy.enabled: true`): Pflicht sind dann Egress-Ziele für die
 Datenbank (`networkPolicy.egress.database`) und den Issuer/Keycloak (`networkPolicy.egress.oidc`) – sonst bricht

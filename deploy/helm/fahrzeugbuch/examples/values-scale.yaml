@@ -47,6 +47,7 @@ config:
 
 secrets:
   existingSecret: fahrzeugbuch-app
+  # mit Verschlüsselung (Variante B) zusätzlich CRYPTO_SERVER_MASTER (mehrere Replikas: gleicher Server-Schlüssel)
   existingSecretKeys: [ANCHOR_SIGNING_KEY, METRICS_TOKEN, KC_ADMIN_CLIENT_SECRET]
 
 database:

@@ -127,6 +127,8 @@ services:
       # alte Public Keys nach Schlüsselwechsel (Base64, kommagetrennt) – alte Anker bleiben prüfbar
       ANCHOR_PUBLIC_KEYS: ${ANCHOR_PUBLIC_KEYS:-}
       ANCHOR_INTERVAL_MIN: ${ANCHOR_INTERVAL_MIN:-60}
+      # Verschlüsselung Variante B: Server-Schlüssel für Odovio-Keys (32 Byte b64url); bei mehreren Workern nötig
+      CRYPTO_SERVER_MASTER: ${CRYPTO_SERVER_MASTER:-}
       VERIFY_FULL_INTERVAL_S: ${VERIFY_FULL_INTERVAL_S:-86400}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Zurich}
       MAX_BODY_BYTES: ${MAX_BODY_BYTES:-1048576}

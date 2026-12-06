@@ -414,6 +414,13 @@
                 "null"
               ],
               "pattern": "^(.{32,})?$"
+            },
+            "CRYPTO_SERVER_MASTER": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^([A-Za-z0-9_-]{43})?$"
             }
           },
           "propertyNames": {
