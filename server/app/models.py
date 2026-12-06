@@ -13,6 +13,13 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+def content_column(*args, **kw):
+    """Inhaltsspalte eines synchronisierten Objekts: in der DB nullable (Alembic 0008), weil verschlüsselte Mandanten
+    nur Metadaten + Umschlag (`env`) speichern und Inhaltsspalten leer lassen. Pflichtfelder im Klartext-Modus prüft
+    weiterhin das Schema (app.schemas) vor dem Schreiben."""
+    return mapped_column(*args, nullable=True, **kw)
+
+
 class Tenant(Base):
     """Mandant. `seq`/`head_hash` = Stand der Revisionskette."""
 
@@ -37,17 +44,21 @@ class Synced:
     # Snapshots (Hash-Kette/verify_state unverändert) – der Urheber steht ohnehin in revisions.actor_name.
     created_by: Mapped[str | None] = mapped_column(String(100))
     updated_by: Mapped[str | None] = mapped_column(String(100))
+    # Verschlüsselter Mandant (Alembic 0008, docs/KRYPTO-FELDER.md): vollständiger Umschlag (kanonisches JSON inkl.
+    # wraps); Inhaltsspalten dann NULL, nur Metadaten (vehicle_id, Elternverweise, period/month) im Klartext.
+    # Klartext-Mandanten: immer NULL.
+    env: Mapped[str | None] = mapped_column(Text)
 
 
 class Vehicle(Synced, Base):
     __tablename__ = "vehicles"
 
-    name: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = content_column(String(100))
     make: Mapped[str | None] = mapped_column(String(100))
     model: Mapped[str | None] = mapped_column(String(100))
     plate: Mapped[str | None] = mapped_column(String(30))
-    fuel_type: Mapped[str] = mapped_column(String(20), default="benzin")
-    initial_km: Mapped[int] = mapped_column(Integer, default=0)
+    fuel_type: Mapped[str] = content_column(String(20), default="benzin")
+    initial_km: Mapped[int] = content_column(Integer, default=0)
     # Fahrtenbuch/Steuer (nachgerüstet, nullable; None → Default in der Logik: private / flat)
     purchase_price: Mapped[float | None] = mapped_column(Float)          # Kaufpreis exkl. MWST
     ownership: Mapped[str | None] = mapped_column(String(20))            # private | business
@@ -61,8 +72,8 @@ class OdometerReading(Synced, Base):
     __tablename__ = "odometer_readings"
 
     vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
-    date: Mapped[dt.date] = mapped_column(Date)
-    km: Mapped[int] = mapped_column(Integer)
+    date: Mapped[dt.date] = content_column(Date)
+    km: Mapped[int] = content_column(Integer)
     note: Mapped[str | None] = mapped_column(Text)
 
 
@@ -70,11 +81,11 @@ class FuelEntry(Synced, Base):
     __tablename__ = "fuel_entries"
 
     vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
-    date: Mapped[dt.date] = mapped_column(Date)
-    km: Mapped[int] = mapped_column(Integer)
-    liters: Mapped[float] = mapped_column(Float)
-    price_total: Mapped[float] = mapped_column(Float)
-    full_tank: Mapped[bool] = mapped_column(Boolean, default=True)
+    date: Mapped[dt.date] = content_column(Date)
+    km: Mapped[int] = content_column(Integer)
+    liters: Mapped[float] = content_column(Float)
+    price_total: Mapped[float] = content_column(Float)
+    full_tank: Mapped[bool] = content_column(Boolean, default=True)
     station: Mapped[str | None] = mapped_column(String(100))
     note: Mapped[str | None] = mapped_column(Text)
 
@@ -87,9 +98,9 @@ class Maintenance(Synced, Base):
     __tablename__ = "maintenance"
 
     vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
-    date: Mapped[dt.date] = mapped_column(Date)
+    date: Mapped[dt.date] = content_column(Date)
     km: Mapped[int | None] = mapped_column(Integer)
-    title: Mapped[str] = mapped_column(String(150))
+    title: Mapped[str] = content_column(String(150))
     cost: Mapped[float | None] = mapped_column(Float)
     note: Mapped[str | None] = mapped_column(Text)
     next_due_km: Mapped[int | None] = mapped_column(Integer)
@@ -100,9 +111,9 @@ class MaintenanceItem(Synced, Base):
     __tablename__ = "maintenance_items"
 
     maintenance_id: Mapped[str] = mapped_column(ForeignKey("maintenance.id"), index=True)
-    label: Mapped[str] = mapped_column(String(200))
-    done: Mapped[bool] = mapped_column(Boolean, default=False)
-    position: Mapped[int] = mapped_column(Integer, default=0)
+    label: Mapped[str] = content_column(String(200))
+    done: Mapped[bool] = content_column(Boolean, default=False)
+    position: Mapped[int] = content_column(Integer, default=0)
 
 
 class MaintenanceMaterial(Synced, Base):
@@ -114,12 +125,12 @@ class MaintenanceMaterial(Synced, Base):
     # Herkunft aus dem Materialstamm (nur Referenz; Werte der Position sind eine Kopie).
     # Kein Fremdschlüssel: Prüfung im Sync, Spalte wird in migrate.create_schema nachgerüstet.
     article_id: Mapped[str | None] = mapped_column(String(36))
-    name: Mapped[str] = mapped_column(String(150))
+    name: Mapped[str] = content_column(String(150))
     part_number: Mapped[str | None] = mapped_column(String(60))
-    quantity: Mapped[float] = mapped_column(Float)
-    unit: Mapped[str] = mapped_column(String(20), default="Stk")
+    quantity: Mapped[float] = content_column(Float)
+    unit: Mapped[str] = content_column(String(20), default="Stk")
     unit_price: Mapped[float | None] = mapped_column(Float)
-    position: Mapped[int] = mapped_column(Integer, default=0)
+    position: Mapped[int] = content_column(Integer, default=0)
 
     @property
     def total(self) -> float | None:
@@ -131,9 +142,9 @@ class MaterialArticle(Synced, Base):
 
     __tablename__ = "material_articles"
 
-    name: Mapped[str] = mapped_column(String(150))
+    name: Mapped[str] = content_column(String(150))
     part_number: Mapped[str | None] = mapped_column(String(60))
-    unit: Mapped[str] = mapped_column(String(20), default="Stk")
+    unit: Mapped[str] = content_column(String(20), default="Stk")
     unit_price: Mapped[float | None] = mapped_column(Float)
     category: Mapped[str | None] = mapped_column(String(50))
     vehicle_id: Mapped[str | None] = mapped_column(ForeignKey("vehicles.id"), index=True)
@@ -150,10 +161,10 @@ class Attachment(Synced, Base):
     fuel_id: Mapped[str | None] = mapped_column(ForeignKey("fuel_entries.id"), index=True)
     maintenance_id: Mapped[str | None] = mapped_column(ForeignKey("maintenance.id"), index=True)
     vehicle_id: Mapped[str | None] = mapped_column(ForeignKey("vehicles.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(20))
-    sha256: Mapped[str] = mapped_column(String(64))
-    mime: Mapped[str] = mapped_column(String(40))
-    size: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = content_column(String(20))
+    sha256: Mapped[str] = content_column(String(64))
+    mime: Mapped[str] = content_column(String(40))
+    size: Mapped[int] = content_column(Integer)
     taken_at: Mapped[str | None] = mapped_column(String(40))
     note: Mapped[str | None] = mapped_column(String(300))
 
@@ -162,7 +173,7 @@ class Attachment(Synced, Base):
 class Customer(Synced, Base):
     __tablename__ = "customers"
 
-    name: Mapped[str] = mapped_column(String(150))
+    name: Mapped[str] = content_column(String(150))
     ref: Mapped[str | None] = mapped_column(String(50))
     note: Mapped[str | None] = mapped_column(String(500))
 
@@ -172,14 +183,14 @@ class Place(Synced, Base):
 
     __tablename__ = "places"
 
-    name: Mapped[str] = mapped_column(String(100))
-    kind: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = content_column(String(100))
+    kind: Mapped[str] = content_column(String(20))
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
-    radius_m: Mapped[int] = mapped_column(Integer, default=150)
+    radius_m: Mapped[int] = content_column(Integer, default=150)
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     default_category: Mapped[str | None] = mapped_column(String(20))
-    private: Mapped[bool] = mapped_column(Boolean, default=False)
+    private: Mapped[bool] = content_column(Boolean, default=False)
 
 
 class Trip(Synced, Base):
@@ -190,7 +201,7 @@ class Trip(Synced, Base):
     vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
     driver_sub: Mapped[str | None] = mapped_column(String(255))
     driver_name: Mapped[str | None] = mapped_column(String(100))
-    start_at: Mapped[str] = mapped_column(String(40), index=True)
+    start_at: Mapped[str] = content_column(String(40), index=True)
     end_at: Mapped[str | None] = mapped_column(String(40))
     km_start: Mapped[int | None] = mapped_column(Integer)
     km_end: Mapped[int | None] = mapped_column(Integer)
@@ -200,13 +211,13 @@ class Trip(Synced, Base):
     end_place_id: Mapped[str | None] = mapped_column(ForeignKey("places.id"))
     start_label: Mapped[str | None] = mapped_column(String(200))
     end_label: Mapped[str | None] = mapped_column(String(200))
-    category: Mapped[str] = mapped_column(String(20), default="unknown")
+    category: Mapped[str] = content_column(String(20), default="unknown")
     purpose: Mapped[str | None] = mapped_column(String(300))
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"))
     # Beim Monatsabschluss eingefroren (Server): Kundenname zum Zeitpunkt des Abschlusses
     customer_name: Mapped[str | None] = mapped_column(String(150))
-    status: Mapped[str] = mapped_column(String(20), default="draft")
-    source: Mapped[str] = mapped_column(String(20), default="manual")
+    status: Mapped[str] = content_column(String(20), default="draft")
+    source: Mapped[str] = content_column(String(20), default="manual")
     suggestion_category: Mapped[str | None] = mapped_column(String(20))
     suggestion_purpose: Mapped[str | None] = mapped_column(String(300))
     suggestion_customer_id: Mapped[str | None] = mapped_column(String(36))
@@ -215,37 +226,40 @@ class Trip(Synced, Base):
     suggestion_source: Mapped[str | None] = mapped_column(String(20))
     track_hash: Mapped[str | None] = mapped_column(String(64))
     split_of: Mapped[str | None] = mapped_column(ForeignKey("trips.id"))
-    private_mode: Mapped[bool] = mapped_column(Boolean, default=False)
+    private_mode: Mapped[bool] = content_column(Boolean, default=False)
     note: Mapped[str | None] = mapped_column(Text)
     # km-Stände geschätzt (GPS) statt abgelesen → Monatscheck meldet die Fahrt
-    km_estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    km_estimated: Mapped[bool] = content_column(Boolean, default=False, server_default=false())
+    # Monat (YYYY-MM, lokal) als Klartext-Metadatum verschlüsselter Fahrten für die Monatssperre (Alembic 0008);
+    # Klartext-Mandanten: NULL (dort zählt start_at)
+    period: Mapped[str | None] = mapped_column(String(7))
 
 
 class PurposeRule(Synced, Base):
     __tablename__ = "purpose_rules"
 
-    priority: Mapped[int] = mapped_column(Integer, default=100)
+    priority: Mapped[int] = content_column(Integer, default=100)
     from_place_id: Mapped[str | None] = mapped_column(ForeignKey("places.id"))
     to_place_id: Mapped[str | None] = mapped_column(ForeignKey("places.id"))
     weekdays: Mapped[str | None] = mapped_column(String(20))
     time_from: Mapped[str | None] = mapped_column(String(5))
     time_to: Mapped[str | None] = mapped_column(String(5))
     vehicle_id: Mapped[str | None] = mapped_column(ForeignKey("vehicles.id"))
-    result_category: Mapped[str] = mapped_column(String(20))
+    result_category: Mapped[str] = content_column(String(20))
     result_purpose: Mapped[str | None] = mapped_column(String(300))
     result_customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"))
-    auto_confirm: Mapped[bool] = mapped_column(Boolean, default=False)
-    origin: Mapped[str] = mapped_column(String(20), default="user")
-    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_confirm: Mapped[bool] = content_column(Boolean, default=False)
+    origin: Mapped[str] = content_column(String(20), default="user")
+    active: Mapped[bool] = content_column(Boolean, default=True)
 
 
 class TaxParam(Synced, Base):
     __tablename__ = "tax_params"
 
-    year: Mapped[int] = mapped_column(Integer)
-    scope: Mapped[str] = mapped_column(String(30))
-    key: Mapped[str] = mapped_column(String(30))
-    value: Mapped[float] = mapped_column(Float)
+    year: Mapped[int] = content_column(Integer)
+    scope: Mapped[str] = content_column(String(30))
+    key: Mapped[str] = content_column(String(30))
+    value: Mapped[float] = content_column(Float)
     source_url: Mapped[str | None] = mapped_column(String(300))
     note: Mapped[str | None] = mapped_column(String(300))
 
@@ -258,20 +272,20 @@ class TripPeriod(Synced, Base):
 
     vehicle_id: Mapped[str] = mapped_column(ForeignKey("vehicles.id"), index=True)
     month: Mapped[str] = mapped_column(String(7))
-    status: Mapped[str] = mapped_column(String(10), default="closed")
+    status: Mapped[str] = content_column(String(10), default="closed")
     closed_by: Mapped[str | None] = mapped_column(String(255))
     closed_at: Mapped[str | None] = mapped_column(String(32))
     anchor_seq: Mapped[int | None] = mapped_column(Integer)
     km_start: Mapped[int | None] = mapped_column(Integer)
     km_end: Mapped[int | None] = mapped_column(Integer)
-    trips_count: Mapped[int] = mapped_column(Integer, default=0)
-    business_km: Mapped[float] = mapped_column(Float, default=0)
-    private_km: Mapped[float] = mapped_column(Float, default=0)
-    commute_km: Mapped[float] = mapped_column(Float, default=0)
-    field_km: Mapped[float] = mapped_column(Float, default=0)
+    trips_count: Mapped[int] = content_column(Integer, default=0)
+    business_km: Mapped[float] = content_column(Float, default=0)
+    private_km: Mapped[float] = content_column(Float, default=0)
+    commute_km: Mapped[float] = content_column(Float, default=0)
+    field_km: Mapped[float] = content_column(Float, default=0)
     note: Mapped[str | None] = mapped_column(String(500))   # Begründung bei erzwungenem Abschluss
     # Korrekturen/Stornos nach dem Abschluss (Summen bleiben der Stand des Abschlusses)
-    corrections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    corrections: Mapped[int] = content_column(Integer, default=0, server_default="0")
 
 
 class Revision(Base):
@@ -299,6 +313,21 @@ class Revision(Base):
     conflict: Mapped[bool] = mapped_column(Boolean, default=False)
     prev_hash: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64))
+
+
+class RevisionWraps(Base):
+    """Wraps (eingepackte Datenschlüssel) einer Revision eines verschlüsselten Eintrags (Alembic 0008).
+
+    `revisions.data` enthält den kanonischen Umschlag OHNE wraps (so gehasht); die wraps stehen hier, weil sie
+    veränderlich sein müssen (Umpacken: Fahrt wird privat, Schlüsselrotation) und `revisions` unveränderlich ist.
+    wraps sind nicht signiert und nicht Teil der Hash-Kette (docs/KRYPTO-SPEC.md Kap. 5)."""
+
+    __tablename__ = "revision_wraps"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wraps: Mapped[str] = mapped_column(Text)                       # JSON {Teil: [wrap, …]}
+    updated_at: Mapped[str | None] = mapped_column(String(32))     # letztes Umpacken (UTC ISO-8601)
 
 
 class Anchor(Base):

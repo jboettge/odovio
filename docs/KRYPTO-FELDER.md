@@ -51,3 +51,18 @@ Typen ohne `core` haben nur den Teil `detail`.
   `sha256` (Klartext) bleibt im verschlüsselten `core`; `blob_checks` prüfen den Hash des Chiffrats.
 - **Revisionen** speichern den vollständigen Umschlag; die Hash-Kette läuft über den kanonischen Umschlag (ohne `wraps`,
   damit das Umpacken die Kette nicht bricht).
+
+## 5. Umsetzung Server (Phase 2b-1)
+
+- Spalten: `env` (Umschlag mit `wraps`) in allen synchronisierten Tabellen, `trips.period`; `revisions.data` = Umschlag
+  ohne `wraps`, die `wraps` je Revision in `revision_wraps` (Alembic 0008).
+- `vehicle_id`/`period` kommen aus dem signierten Umschlag (`trip_period`: `period` → `month`). Die übrigen Elternverweise
+  stehen nicht im Umschlag und kommen unsigniert im Feld `meta` der Sync-Op: `maintenance_id` (Pflicht bei
+  `maintenance_item`/`maintenance_material`), `fuel_id`/`maintenance_id` (optional bei `attachment`), dazu
+  `blob_sha256`/`blob_size` des Beleg-Chiffrats. Der Server prüft, dass das Elternobjekt zum selben Fahrzeug gehört.
+- Nicht mehr serverseitig: Fahrer einer Fahrt (`driver_sub`, jetzt in `core`). Der Fahrzeug-Scope bestimmt «eigene
+  Fahrt» über den Akteur der ersten Revision.
+- Monatssperre: nur für `trip` (über `period`); `odometer`/`fuel`/`maintenance` haben kein Monats-Metadatum und sind im
+  verschlüsselten Modus serverseitig nicht gesperrt (Clients prüfen).
+- «Fahrt wird privat» und Rotation: Der Client schickt die neuen Wraps (`POST /api/v2/e2e/tenants/{t}/rewrap`); der
+  Server prüft sie mit den Schlüsseln aus `Odovio-Keys` (alter DEK = neuer DEK, öffnet das signierte Chiffrat).

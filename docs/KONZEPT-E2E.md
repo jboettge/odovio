@@ -77,9 +77,43 @@ Schlüssel, Signaturen, Einladungen und Wiederherstellung aus Variante A (Kap. 4
 
 Ein Verwalter startet in der App «Verschlüsseln». Der Mandant ist bis zum Abschluss schreibgeschützt.
 Die App lädt alle Einträge und Belege, erzeugt die Stufenschlüssel, verschlüsselt und **signiert** jeden Eintrag
-und lädt die Umschläge in Stapeln hoch. Der Server prüft, ersetzt den Klartext und löscht ihn.
-Die bisherige Hash-Kette wird mit einem signierten Anker abgeschlossen; die neue Kette beginnt mit einem Verweis darauf.
-So gibt es keinen Eintrag ohne Signatur, und der Server muss nie selbst verschlüsseln.
+und lädt die Umschläge in Stapeln hoch. Der Server prüft und ersetzt den Klartext im **aktuellen Stand** (Fachtabellen,
+Belegdateien). Die bisherige Hash-Kette wird mit einem signierten Anker abgeschlossen; die neue Kette beginnt mit einem
+Verweis darauf. So gibt es keinen Eintrag ohne Signatur, und der Server muss nie selbst verschlüsseln.
+
+**Umgesetzt (Phase 2b-1, `app/e2e_migration.py`)** – Endpunkte unter `/api/v2/e2e/tenants/{t}/migration`:
+
+| Schritt | Endpunkt | Wirkung |
+|---|---|---|
+| Stand | `GET …/migration` | Modus, offene/umgestellte Einträge je Typ (Mitglieder) |
+| Start | `POST …/start` | nur Verwalter mit Kontoschlüsseln, der die aktuelle Generation von `read`, `priv`, `veh.{v}` (jedes Fahrzeug) und `shr.{v}.{s}` (jede aktive Freigabe) hält – sonst 409 mit `missing`. Signierter Anker auf den Klartext-Kopf, Journal `tenant_crypto` (`plain_head`), Modus `migrating`: Sync/Upload/Pull/Auswertungen 423, nur die Umstellungs-Endpunkte schreiben |
+| Export | `GET …/export?cursor=&limit=` | noch nicht umgestellte Einträge im Klartext (Format wie `/changes`, unmaskiert), je Eintrag `expect` (erwartetes `vehicle`/`period`, Stufe `read`/`priv`, nötiger `shr`-Wrap, `veh` bei Artikeln mit Fahrzeug), Belege mit `blob_present`; Dateien über den bisherigen `GET …/attachments/{id}/blob` |
+| Stapel | `POST …/batch` `{items:[{entity,id,env,blob?}]}` (≤ 200, alles oder nichts) | Umschlag auf der **aktuellen** Version, geprüft wie im Sync; Metadaten = Klartext; Privatfahrt/privater Ort → `priv`, Fahrt eines Freigabe-Empfängers → zusätzlich sein `shr`; Inhalt → NULL, Revision `encrypt` (Version unverändert). Gleicher Umschlag erneut → `unchanged`; anderer → 409 |
+| Belegdatei | `POST …/attachments/{id}/blob` (Roh-Body) | Chiffrat ersetzt die Klartextdatei (Grösse/SHA-256 wie im Stapel angegeben); idempotent |
+| Abschluss | `POST …/finish` | nur wenn alle Einträge und alle gespeicherten Dateien umgestellt sind (sonst 409 mit `pending`/`blobs_pending`): Journal (`gens`, Zähler), signierter Anker, Modus `encrypted` |
+| Abbruch | `POST …/abort` | nur solange nichts umgestellt ist → zurück auf `plain`; danach 409 (Umstellung abschliessen) |
+
+**Grenze: Klartext im Journal bleibt.** Die Umstellung verschlüsselt nur den aktuellen Stand. Die Revisionen aus der
+Klartext-Zeit (`revisions.data`) bleiben unverändert: sie sind per DB-Trigger unveränderlich, die App-Rolle hat kein
+DELETE, und sie sind Glieder der Hash-Kette (jede Änderung bräche die Kette und die signierten Anker). Ebenso bleiben
+Klartext-Daten in Datenbank-Sicherungen, im WAL/Archiv, in alten S3-Objektversionen (Bucket-Versionierung) und in nicht
+überschriebenen Dateisystem-Blöcken der ersetzten Belegdateien. Wer das ganz entfernen will, braucht ein **getrenntes
+Verfahren auf DB-Owner-Ebene** – hier nur als Vorschlag, nicht umgesetzt:
+
+1. Voraussetzung: Mandant im Modus `encrypted`, Abschluss-Anker vorhanden; Export der Klartext-Kette (signierter
+   Anker + `GET /audit/anchors` + Revisionen bis `plain_head`) als PDF/JSON an den Kunden bzw. ins Archiv
+   (Aufbewahrungspflicht, z. B. 10 Jahre Geschäftsbücher – vorher klären, ob Löschen überhaupt zulässig ist).
+2. Wartungsfenster, App gestoppt; als Owner in **einer** Transaktion: Trigger `fzb_revisions_no_change` für diesen
+   Lauf deaktivieren, je Klartext-Revision des Mandanten (`seq ≤ plain_head.seq`, `entity` ≠ `tenant_crypto`) `data`
+   durch einen Platzhalter mit dem bisherigen Hash ersetzen (z. B. `{"purged": true, "sha256": <SHA-256 von data>}`)
+   und eine neue Spalte/Tabelle «Kette ab hier mit Platzhaltern» führen, Trigger wieder aktivieren.
+3. Prüfung anpassen: Für gelöschte Revisionen prüft `verify_chain` den gespeicherten Hash statt ihn neu zu berechnen
+   (die Kette bleibt über `prev_hash`/`hash` verbunden; die Belegkraft des Klartext-Zeitraums liegt danach beim Export
+   aus Schritt 1 und beim signierten Abschluss-Anker).
+4. Danach: S3-Altversionen der Belege löschen, Dateisystem-Ablage ggf. neu anlegen, Sicherungen nach ihrem
+   Aufbewahrungsplan auslaufen lassen; `VACUUM FULL` der Tabelle `revisions`.
+Bis dahin ist die Aussage «der Server speichert nur Chiffrat» für umgestellte Mandanten auf den aktuellen Stand und
+alle Einträge ab der Umstellung beschränkt.
 
 ### 0.9 Architektur der Umsetzung
 
@@ -92,6 +126,31 @@ So gibt es keinen Eintrag ohne Signatur, und der Server muss nie selbst verschl�
 | Integrität | Hash-Kette über Umschläge ohne `wraps`; Prüfung ohne Schlüssel möglich. |
 
 Technische Festlegungen: [KRYPTO-SPEC.md](KRYPTO-SPEC.md).
+
+**Stand Phase 2b-1 (Speichern und Sync, `app/e2e_sync.py`, Alembic 0008):**
+
+- Modus je Mandant in `tenant_crypto.mode`: `plain` (unverändert wie bisher) · `migrating` · `encrypted`.
+- Datenhaltung: `env` = vollständiger Umschlag (kanonisches JSON inkl. `wraps`); Metadaten-Spalten `id`, `version`,
+  `deleted`, `last_seq`, `vehicle_id`, `maintenance_id` (Wartungspositionen/-material), `fuel_id`/`maintenance_id`
+  (Belege), `trips.period`, `trip_periods.month`, Prüfsumme/Grösse des Beleg-Chiffrats; alle Inhaltsspalten NULL
+  (NOT NULL in der DB aufgehoben, Pflichtfelder prüft im Klartext-Modus weiter das Schema).
+- Hash-Kette: `revisions.data` = kanonischer Umschlag **ohne** `wraps`, gehasht wie bisher (Format von `app/audit.py`
+  unverändert); `wraps` in der veränderlichen Tabelle `revision_wraps` (umpackbar). Die Integritätsprüfung vergleicht
+  ohne Schlüssel: Umschlag ohne `wraps` = letzte Revision, Version/`deleted`/Metadaten passend, Inhaltsspalten leer,
+  Signatur gültig (öffentlicher Kontoschlüssel des Autors).
+- Sync (`POST /api/t/{t}/sync`, `GET …/changes`, gleiche Pfade): Ops mit `env` (+ optional `meta`: `maintenance_id`,
+  `fuel_id`, `blob_sha256`, `blob_size`) statt `data`. Klartext-Ops an verschlüsselte Mandanten → 409 (ganze Anfrage),
+  Umschläge an Klartext-Mandanten → 409, während der Umstellung 423. Version = aktuelle + 1 (sonst `rejected` mit
+  aktueller `version`; der Client lädt neu und signiert neu); `base_version` ≠ aktuell bei passender Version →
+  `conflict`. Löschen = Umschlag mit `deleted: true`. Monatssperre über die Metadaten (Begründung `reason` der Op nur
+  geprüft, nicht gespeichert – sie gehört verschlüsselt in den Eintrag). Monatsabschlüsse schreibt der Client
+  (`trip_period`, nur abgelaufene Monate, Fahrzeug/Monat unveränderlich, kein Storno).
+- Belege: Chiffrat per `PUT …/attachments/{id}/blob` (`application/octet-stream`), `GET` liefert das Chiffrat.
+- Umpacken: `POST /api/v2/e2e/tenants/{t}/rewrap` (Prüfung mit `Odovio-Keys`: alter und neuer DEK gleich).
+- **Noch nicht verfügbar (501, Phase 2b-2)** für verschlüsselte Mandanten: Fahrzeugliste, Statistik, Fahrzeug-PDF,
+  Fahrtenbuch-PDF/CSV, Jahresbericht (JSON/PDF), Monatsprüfung und -abschluss per Server, Verlauf (`/history`),
+  Aktivität, KI-Vorschlag, Beleg-Scan. Weiter verfügbar: Integritätsprüfung, Anker, Mitglieder, Einladungen/Freigaben,
+  Zuteilungen.
 
 ## 1. Ziel und Bedrohungsmodell
 

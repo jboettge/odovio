@@ -205,6 +205,11 @@ class FsStorage:
         store_blob(blob_path(tenant_id, aid), data)
         return True
 
+    def replace(self, tenant_id: int, aid: str, data: bytes, mime: str, sha256: str) -> None:
+        """Bestehende Datei ersetzen (nur Umstellung auf Verschlüsselung, app.e2e_migration): neue Datei + rename,
+        die alte Datei ist danach nicht mehr verlinkt (ihre Blöcke überschreibt das nicht)."""
+        store_blob(blob_path(tenant_id, aid), data)
+
     def usage(self, tenant_id: int) -> int:
         return tenant_usage(tenant_id)
 
@@ -279,6 +284,11 @@ class S3Storage:
 
     def put(self, tenant_id: int, aid: str, data: bytes, mime: str, sha256: str) -> bool:
         return self._call(self.client.put, self._name(tenant_id, aid), data, mime, sha256)
+
+    def replace(self, tenant_id: int, aid: str, data: bytes, mime: str, sha256: str) -> None:
+        """Objekt überschreiben (nur Umstellung auf Verschlüsselung). Bei aktivierter Bucket-Versionierung bleibt
+        die alte Fassung als frühere Version erhalten – Betrieb: alte Versionen löschen (docs/KONZEPT-E2E.md 0.8)."""
+        self._call(self.client.put, self._name(tenant_id, aid), data, mime, sha256, True)
 
     def usage(self, tenant_id: int) -> int:
         return sum(o.size for o in self._call(self.client.list, f"{int(tenant_id)}/"))
@@ -406,6 +416,17 @@ def mark_uploaded(db: Session, tenant_id: int, aid: str, digest: str) -> None:
     except SQLAlchemyError as e:
         db.rollback()
         log.warning("Beleg %s: Upload-Vermerk nicht gespeichert (%s)", aid, type(e).__name__)
+
+
+def note_replaced(db: Session, tenant_id: int, aid: str, digest: str) -> None:
+    """Ersetzte Datei (Umstellung) in blob_checks vermerken – in der Transaktion des Aufrufers."""
+    now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    row = db.get(models.BlobCheck, aid)
+    if row is None:
+        db.add(models.BlobCheck(attachment_id=aid, tenant_id=tenant_id, fingerprint=UPLOADED, sha256=digest,
+                                checked_at=now))
+    else:
+        row.fingerprint, row.sha256, row.checked_at = UPLOADED, digest, now
 
 
 def persist_blob_checks(tenant_id: int, updates: list[tuple[str, str, str]]) -> None:

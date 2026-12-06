@@ -58,7 +58,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from . import jobs, models, security
+from . import e2e_sync, jobs, models, security
 from .attachments import persist_blob_checks, verify_blobs
 from .audit import canonical, verify_chain
 from .db import SessionLocal, snapshot_session
@@ -370,14 +370,25 @@ def _orphan_revisions(db: Session, tenant_id: int, entity: str, model, limit: in
 
 
 def _columns(model, schema) -> list:
-    return [model.id, model.version, model.deleted, *(getattr(model, k) for k in schema.model_fields)]
+    """Grundspalten, Schema-Felder und – für verschlüsselte Einträge – Umschlag, Metadaten und alle Inhaltsspalten."""
+    names = dict.fromkeys(["id", "version", "deleted", *schema.model_fields, "env",
+                           *(c.key for c in model.__table__.columns if c.key not in e2e_sync.BASE_COLUMNS)])
+    return [getattr(model, k) for k in names]
 
 
-def _compare(entity: str, schema, defaults: dict, rows, latest: dict, problems: list[str]) -> None:
+def _compare(entity: str, schema, defaults: dict, rows, latest: dict, problems: list[str],
+             author_keys: dict | None = None, db: Session | None = None) -> None:
+    """Klartext: Datensatz = Snapshot der letzten Revision. Mit Umschlag (`env` gesetzt, Variante B): ohne
+    Schlüssel prüfbar – Umschlag ohne wraps = revisions.data (gehasht), Metadaten/Inhalt/Signatur
+    (app.e2e_sync.envelope_problem)."""
+    author_keys = {} if author_keys is None else author_keys
     for row in rows:
         rev = latest.get(row.id)
         if rev is None:
             problems.append(f"{entity} {row.id}: Datensatz ohne Revision")
+        elif row.env is not None:
+            if (why := e2e_sync.envelope_problem(db, entity, row, rev, author_keys)) is not None:
+                problems.append(f"{entity} {row.id}: {why}")
         elif rev.version != row.version or not _same(json.loads(rev.data),
                                                      json.loads(canonical(snapshot(row, schema))), defaults):
             problems.append(f"{entity} {row.id}: weicht von Revision {rev.seq} ab")
@@ -390,6 +401,7 @@ def verify_state(db: Session, tenant: models.Tenant, counts: dict[str, int] | No
     `counts` (optional) erhält die Anzahl Datensätze je Objekttyp (für den Prüfstand)."""
     problems: list[str] = []
     seen_entities = set()
+    author_keys: dict = {}
     for entity, (model, schema, _) in ENTITIES.items():
         seen_entities.add(entity)
         defaults = {k: f.default for k, f in schema.model_fields.items()}
@@ -398,7 +410,7 @@ def verify_state(db: Session, tenant: models.Tenant, counts: dict[str, int] | No
         for part in db.execute(q.execution_options(yield_per=STATE_BATCH)).partitions():
             n += len(part)
             latest = {r.entity_id: r for r in _latest_revisions(db, tenant.id, entity, [row.id for row in part])}
-            _compare(entity, schema, defaults, part, latest, problems)
+            _compare(entity, schema, defaults, part, latest, problems, author_keys, db)
             if len(problems) >= MAX_PROBLEMS:
                 return problems[:MAX_PROBLEMS]
         if counts is not None:
@@ -426,6 +438,7 @@ def verify_state_since(db: Session, tenant: models.Tenant, since: int,
     problems = [f"{e}: unbekannter Objekttyp im Journal" for e in sorted(touched)
                 if e not in ENTITIES and e not in JOURNAL_ONLY]
     counts: dict[str, int] = {}
+    author_keys: dict = {}
     for entity, (model, schema, _) in ENTITIES.items():
         ids = touched.get(entity, set())
         ids |= set(db.scalars(select(model.id).where(model.tenant_id == tenant.id, model.last_seq > since)))
@@ -435,7 +448,7 @@ def verify_state_since(db: Session, tenant: models.Tenant, since: int,
             rows = db.execute(select(*_columns(model, schema)).where(model.tenant_id == tenant.id,
                                                                     model.id.in_(chunk))).all()
             latest = {r.entity_id: r for r in _latest_revisions(db, tenant.id, entity, list(chunk))}
-            _compare(entity, schema, defaults, rows, latest, problems)
+            _compare(entity, schema, defaults, rows, latest, problems, author_keys, db)
             present = {r.id for r in rows}
             problems += [f"{entity} {i}: Revision ohne Datensatz" for i in chunk if i in latest and i not in present]
             created += len(db.scalars(select(models.Revision.entity_id).where(

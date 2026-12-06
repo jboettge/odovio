@@ -1,5 +1,5 @@
-"""Prüfung eines Umschlags (docs/KRYPTO-SPEC.md Kap. 5/7, docs/KRYPTO-FELDER.md) vor dem Speichern – Phase 2a,
-noch nicht im Sync verdrahtet.
+"""Prüfung eines Umschlags (docs/KRYPTO-SPEC.md Kap. 5/7, docs/KRYPTO-FELDER.md) vor dem Speichern – genutzt vom
+Sync verschlüsselter Mandanten (app.e2e_sync), der Umstellung (app.e2e_migration) und dem Umpacken (app.e2e_rewrap).
 
 `validate_envelope(db, access, env, typ)` prüft ohne Schlüssel: Aufbau und Kodierung, Mandant, Autor = Aufrufer,
 Signatur mit dem hinterlegten ed25519_pk des Autors, Metadaten `vehicle`/`period` je Typ, Wraps: nur Stufenschlüssel
@@ -139,6 +139,26 @@ def _wraps(part: dict, name: str, slug: str) -> list[e2e.Kid]:
     return kids
 
 
+def _current_held(name: str, kids: list[e2e.Kid], typ: str, vehicle: str | None, gens: dict, held: set) -> None:
+    _allowed_levels(typ, name, kids, vehicle)
+    for k in kids:
+        if gens.get(k.level) != k.gen:
+            _fail(f"{name}: nicht die aktuelle Generation der Stufe")
+        if k.text not in held:
+            _fail(f"{name}: Schlüssel nicht zugeteilt")
+
+
+def validate_wraps(db: Session, access, typ: str, name: str, wraps, vehicle: str | None) -> list[e2e.Kid]:
+    """Neue wraps eines Teils (Umpacken, app.e2e_rewrap): Aufbau, für Typ/Teil erlaubte Stufen, aktuelle
+    Generation, dem Aufrufer zugeteilt – dieselben Regeln wie im Umschlag. Fehler → EnvelopeError."""
+    if typ not in TYPES or name not in TYPES[typ][0]:
+        _fail("Teil ungültig")
+    kids = _wraps({"wraps": wraps}, name, access.tenant.slug)
+    _current_held(name, kids, typ, vehicle, e2e.gens(db, access.tenant.id),
+                  e2e.held_kids(db, access.tenant.id, access.user.sub))
+    return kids
+
+
 def validate_envelope(db: Session, access, env, typ: str) -> None:
     """Umschlag eines Eintrags prüfen (access: main.Access des Schreibenden). Fehler → EnvelopeError."""
     slug, author = access.tenant.slug, access.user.sub
@@ -156,13 +176,7 @@ def validate_envelope(db: Session, access, env, typ: str) -> None:
             _fail(f"{name}: Felder ungültig")
         _b64(part["n"], f"{name}: Nonce", cv.NONCE_LEN)
         _b64(part["ct"], f"{name}: Chiffrat", minimum=16, maximum=MAX_CT)
-        kids = _wraps(part, name, slug)
-        _allowed_levels(typ, name, kids, vehicle)
-        for k in kids:
-            if gens.get(k.level) != k.gen:
-                _fail(f"{name}: nicht die aktuelle Generation der Stufe")
-            if k.text not in held:
-                _fail(f"{name}: Schlüssel nicht zugeteilt")
+        _current_held(name, _wraps(part, name, slug), typ, vehicle, gens, held)
     sig = _b64(env["sig"], "Signatur", 64)
     key = e2e.account_key(db, author)
     if key is None:

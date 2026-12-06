@@ -131,6 +131,10 @@ def _vehicle_share(r, d: dict) -> str:
     return "Fahrzeugfreigabe"
 
 
+CRYPTO_LABEL = {"start": "Verschlüsselung gestartet", "finish": "Fahrzeugbuch verschlüsselt",
+                "abort": "Verschlüsselung abgebrochen"}
+
+
 def summary(r, d: dict, lk: Lookup) -> str:
     e = r.entity
     if e == "trip":
@@ -169,6 +173,8 @@ def summary(r, d: dict, lk: Lookup) -> str:
         text = _membership(r, d)
     elif e == "vehicle_share":
         text = _vehicle_share(r, d)
+    elif e == "tenant_crypto":
+        text = CRYPTO_LABEL.get(r.action, "Verschlüsselung")
     else:
         text = e
     return text[:SUMMARY_MAX]

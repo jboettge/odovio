@@ -63,7 +63,7 @@ def test_legacy_database_is_stamped_and_upgraded():
                                  "'2026-01-01T08:00:00+01:00', 'business', 'confirmed', 'manual', false)")
         assert "alembic_version" not in inspect(engine).get_table_names()
         create_schema(engine)
-        assert _version() == _head() == "0007" and BASELINE == "0001"
+        assert _version() == _head() == "0008" and BASELINE == "0001"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT km_estimated, customer_name FROM trips WHERE id = 't1'")).one()
@@ -88,7 +88,7 @@ def test_upgrade_0001_to_0002_keeps_data(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0007"
+        assert _version() == _head() == "0008"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT name, created_by, updated_by FROM vehicles WHERE id = 'v1'")).one()
@@ -120,7 +120,7 @@ def test_upgrade_0004_to_0005_adds_vin(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0007" and _diff() == []
+        assert _version() == _head() == "0008" and _diff() == []
         with engine.connect() as conn:
             assert conn.execute(text("SELECT name, vin FROM vehicles WHERE id = 'v1'")).one() == ("Golf", None)
             col = {c["name"]: c for c in inspect(conn).get_columns("vehicles")}["vin"]
@@ -214,7 +214,7 @@ def test_upgrade_0005_to_0006_vehicle_shares(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0007" and _diff() == []
+        assert _version() == _head() == "0008" and _diff() == []
         ins = ("INSERT INTO vehicle_shares (id, tenant_id, vehicle_id, user_sub, role, created_by, created_at, "
                "revoked_at) VALUES (:id, 1, 'v1', 'gast', 'write', 'admin', '2026-11-30T00:00:00+00:00', :rev)")
         with engine.begin() as conn:
@@ -234,6 +234,84 @@ def test_upgrade_0005_to_0006_vehicle_shares(monkeypatch):
         assert _version() == _head() and _diff() == []
     finally:
         reset_db()
+
+
+def test_upgrade_0007_to_0008_envelopes(monkeypatch):
+    """Phase 2b-1: 0008 ergänzt env (14 Tabellen), trips.period, revision_wraps und hebt NOT NULL der Inhaltsspalten
+    auf – ohne Daten zu kopieren (SQLite: writable_schema, auch mit Fremdschlüsseln auf die Tabelle); Bestandsdaten
+    und Fremdschlüssel bleiben; idempotent; Downgrade nur mit ALLOW_UNSUPPORTED_DOWNGRADE=1."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    from alembic import command
+    monkeypatch.delenv("ALLOW_UNSUPPORTED_DOWNGRADE", raising=False)
+    reset_db()
+    try:
+        with engine.connect() as conn:
+            command.upgrade(alembic_config(conn), "0007")
+            conn.commit()
+        with engine.begin() as conn:
+            assert "env" not in {c["name"] for c in inspect(conn).get_columns("vehicles")}
+            conn.exec_driver_sql("INSERT INTO tenants (id, slug, name, seq, head_hash) VALUES (1, 't', 't', 0, 'x')")
+            conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
+                                 "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
+            conn.exec_driver_sql("INSERT INTO trips (id, tenant_id, version, deleted, last_seq, vehicle_id, start_at, "
+                                 "category, status, source, private_mode) VALUES ('t1', 1, 1, false, 2, 'v1', "
+                                 "'2026-01-01T08:00:00+01:00', 'business', 'confirmed', 'manual', false)")
+        create_schema(engine)
+        assert _version() == _head() == "0008" and _diff() == []
+        insp = inspect(engine)
+        assert "revision_wraps" in insp.get_table_names()
+        assert all("env" in {c["name"] for c in insp.get_columns(t)} for t in (
+            "vehicles", "odometer_readings", "fuel_entries", "maintenance", "maintenance_items",
+            "maintenance_materials", "material_articles", "attachments", "customers", "places", "trips",
+            "purpose_rules", "tax_params", "trip_periods"))
+        cols = {c["name"]: c for c in insp.get_columns("trips")}
+        assert cols["start_at"]["nullable"] and cols["period"]["nullable"] and not cols["vehicle_id"]["nullable"]
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT name FROM vehicles WHERE id = 'v1'")).scalar() == "Golf"
+            # verschlüsselter Eintrag: Inhalt NULL, nur Metadaten + Umschlag
+            conn.exec_driver_sql("INSERT INTO trips (id, tenant_id, version, deleted, last_seq, vehicle_id, period, "
+                                 "env) VALUES ('t2', 1, 1, false, 3, 'v1', '2026-01', '{}')")
+        if engine.dialect.name == "sqlite":
+            with pytest.raises(IntegrityError), engine.begin() as conn:        # Fremdschlüssel weiterhin aktiv
+                conn.exec_driver_sql("INSERT INTO trips (id, tenant_id, version, deleted, last_seq, vehicle_id) "
+                                     "VALUES ('t3', 1, 1, false, 4, 'fehlt')")
+            with engine.connect() as conn:
+                assert conn.exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"
+        create_schema(engine)                                                   # idempotent
+        assert _diff() == []
+        with engine.connect() as conn, pytest.raises(RuntimeError, match="nicht unterstützt"):
+            command.downgrade(alembic_config(conn), "0007")
+        monkeypatch.setenv("ALLOW_UNSUPPORTED_DOWNGRADE", "1")
+        with engine.connect() as conn:
+            command.downgrade(alembic_config(conn), "0007")
+            conn.commit()
+        insp = inspect(engine)
+        assert "revision_wraps" not in insp.get_table_names()
+        assert "env" not in {c["name"] for c in insp.get_columns("trips")}
+        create_schema(engine)
+        assert _version() == _head() and _diff() == []
+    finally:
+        reset_db()
+
+
+def test_sqlite_drop_not_null_text():
+    """Nur die genannten Spaltendefinitionen verlieren NOT NULL; CHECK/Fremdschlüssel/Klammern bleiben."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0008_e2e_envelopes.py"
+    spec = importlib.util.spec_from_file_location("m0008", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sql = ('CREATE TABLE x (\n\tid VARCHAR(36) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\t"km" NUMERIC(10, 2) '
+           'NOT NULL, \n\tnote TEXT, \n\tPRIMARY KEY (id), \n\tCHECK (km IS NOT NULL OR name IS NOT NULL), \n\t'
+           'FOREIGN KEY(id) REFERENCES y (id)\n)')
+    out = mod.sqlite_drop_not_null(sql, {"name", "km"})
+    assert "id VARCHAR(36) NOT NULL" in out
+    assert "name VARCHAR(100)" in out and "name VARCHAR(100) NOT NULL" not in out
+    assert '"km" NUMERIC(10, 2)' in out and '"km" NUMERIC(10, 2) NOT NULL' not in out
+    assert "CHECK (km IS NOT NULL OR name IS NOT NULL)" in out and "FOREIGN KEY(id) REFERENCES y (id)" in out
 
 
 def test_migrate_with_non_superuser_owner(monkeypatch):

@@ -79,8 +79,9 @@ ENTITIES: dict[str, tuple[type, type[BaseModel], tuple[Ref, ...]]] = {
 }
 SERVER_ONLY = {"trip_period"}
 WEB_ONLY = {"tax_param": "Steuerparameter nur im Webfrontend bearbeitbar"}
-# Nur im Journal (keine Fachtabelle, nicht synchronisiert): Mitgliederänderungen, Fahrzeugfreigaben/Einladungen
-JOURNAL_ONLY = {"membership", shares.ENTITY}
+# Nur im Journal (keine Fachtabelle, nicht synchronisiert): Mitgliederänderungen, Fahrzeugfreigaben/Einladungen,
+# Moduswechsel der Verschlüsselung (app.e2e_migration)
+JOURNAL_ONLY = {"membership", shares.ENTITY, "tenant_crypto"}
 AUTHOR_FIELDS = ("created_by", "updated_by")
 log = logging.getLogger("fahrzeugbuch.sync")
 
@@ -449,7 +450,7 @@ CHANGES_LIMIT, CHANGES_MAX = 2000, 5000
 
 def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = CHANGES_LIMIT,
                   mask_private: bool = False, scope: frozenset[str] | None = None,
-                  own_sub: str | None = None) -> dict:
+                  own_sub: str | None = None, encrypted: bool = False, pending: bool = False) -> dict:
     """Änderungen mit last_seq > since, höchstens `limit` Zeilen über alle Typen.
 
     Jede Revision betrifft genau ein Objekt → last_seq ist je Mandant eindeutig. Zweistufig mit konstantem
@@ -459,7 +460,10 @@ def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = C
     geliefert) und has_more = True.
 
     Fahrzeug-Scope (`scope`): nur Zeilen der freigegebenen Fahrzeuge (shares.scope_clause, in beiden Stufen),
-    fremde Fahrten (driver_sub ≠ own_sub) maskiert; Cursorlogik unverändert (gefilterte Zeilen fehlen einfach)."""
+    fremde Fahrten (driver_sub ≠ own_sub) maskiert; Cursorlogik unverändert (gefilterte Zeilen fehlen einfach).
+    Verschlüsselt (`encrypted`, app.e2e_sync): Metadaten + Umschlag je Zeile, keine Maskierung.
+    `pending` (Export der Umstellung): nur noch nicht umgeschlüsselte Zeilen (env IS NULL), Klartext."""
+    from .e2e_sync import entity_out as envelope_out  # Zirkelimport vermeiden
     limit = max(1, min(limit, CHANGES_MAX))
     filters: dict[str, list] = {}
     for entity, (model, _, _) in ENTITIES.items():
@@ -467,7 +471,7 @@ def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = C
         if scope is not None and clause is None:
             continue
         filters[entity] = [model.tenant_id == tenant.id, model.last_seq > since,
-                           *([clause] if clause is not None else [])]
+                           *([clause] if clause is not None else []), *([model.env.is_(None)] if pending else [])]
     seqs: list[int] = []
     for entity, where in filters.items():
         model = ENTITIES[entity][0]
@@ -489,6 +493,9 @@ def changes_since(db: Session, tenant: models.Tenant, since: int, limit: int = C
     for entity in ENTITIES:
         out[CHANGE_KEYS[entity]] = []
     for _, entity, r in rows:
+        if encrypted:
+            out[CHANGE_KEYS[entity]].append(envelope_out(entity, r))
+            continue
         data = entity_out(r, ENTITIES[entity][1])
         out[CHANGE_KEYS[entity]].append(privacy.view(entity, data, mask_private=mask_private, own_sub=own_sub))
     return out

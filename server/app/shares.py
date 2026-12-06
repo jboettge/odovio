@@ -111,7 +111,7 @@ def shared_vehicles(db: Session, user: User) -> list[dict]:
             continue
         out.append({"tenant": tenant.slug, "tenant_name": tenant.name, "vehicle_id": vehicle.id,
                     "vehicle_name": vehicle.name, "role": share.role})
-    return sorted(out, key=lambda x: (x["tenant"], x["vehicle_name"].lower(), x["vehicle_id"]))
+    return sorted(out, key=lambda x: (x["tenant"], (x["vehicle_name"] or "").lower(), x["vehicle_id"]))
 
 
 def active_share(db: Session, tenant_id: int, vehicle_id: str, sub: str) -> models.VehicleShare | None:

@@ -154,8 +154,14 @@ def test_upgrade_0006_to_0007_tables_and_unique_active_grant():
 
 
 def test_0007_is_compatible_with_previous():
+    from alembic.script import ScriptDirectory
+
     from app import migrate
-    assert migrate.compatible_previous()[:1] == ["0006"]
+    script = ScriptDirectory.from_config(alembic_config())
+    assert script.get_revision("0007").module.compatible_with_previous is True
+    # 0008 (Umschläge, Phase 2b-1) nicht: ältere Images läsen verschlüsselte Einträge als leeren Klartext
+    assert script.get_revision("0008").module.compatible_with_previous is False
+    assert migrate.compatible_previous() == []
 
 
 # ---------- Server-Schlüssel ----------

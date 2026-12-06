@@ -31,6 +31,9 @@ from . import (
     e2e,
     e2e_api,
     e2e_keys,
+    e2e_migration,
+    e2e_rewrap,
+    e2e_sync,
     geo,
     intel,
     logfilter,
@@ -261,6 +264,8 @@ app.add_middleware(RequestGuard, max_body=int(os.environ.get("MAX_BODY_BYTES", s
                    max_upload=max_upload())
 app.include_router(intel.router)
 app.include_router(e2e_api.router)
+app.include_router(e2e_rewrap.router)
+app.include_router(e2e_migration.router)
 app.add_middleware(web.WebSecurityHeaders)
 app.add_middleware(security.SecurityMiddleware)
 app.add_middleware(metrics.MetricsMiddleware)
@@ -286,6 +291,9 @@ class Access:
     # Fahrzeuge eines Nicht-Mitglieds; `share_roles` = Rolle je Fahrzeug, `role` = höchste davon
     vehicle_scope: frozenset[str] | None = None
     share_roles: dict = field(default_factory=dict)
+    # Verschlüsselung Variante B: plain | migrating | encrypted (Stand bei Anfragebeginn; schreibende Endpunkte
+    # lesen ihn unter der Mandantensperre neu, app.e2e.mode(fresh=True))
+    crypto_mode: str = e2e.PLAIN
 
     @property
     def writable(self) -> bool:
@@ -327,7 +335,7 @@ def tenant_access(tenant: str, request: Request, user: CurrentUser, db: DB) -> A
         security.set_tenant(slug)
         t = _get_or_create_tenant(db, slug)
         e2e.load_request_keys(request, db, t, user.sub, role, member=True)
-        return Access(t, role, user)
+        return Access(t, role, user, crypto_mode=e2e.mode(db, t.id))
     t = db.scalar(select(models.Tenant).where(models.Tenant.slug == slug)) if valid else None
     roles = shares.scope_roles(db, t.id, user.sub) if t is not None else {}
     if not roles:
@@ -339,7 +347,7 @@ def tenant_access(tenant: str, request: Request, user: CurrentUser, db: DB) -> A
     for r in roles.values():
         best = shares.higher(best, r)
     e2e.load_request_keys(request, db, t, user.sub, best, member=False)
-    return Access(t, best, user, vehicle_scope=frozenset(roles), share_roles=roles)
+    return Access(t, best, user, vehicle_scope=frozenset(roles), share_roles=roles, crypto_mode=e2e.mode(db, t.id))
 
 
 TenantAccess = Annotated[Access, Depends(tenant_access)]
@@ -413,6 +421,11 @@ def _deny_scope(access: Access) -> None:
     nicht im Fahrzeug-Scope."""
     if access.vehicle_scope is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Im geteilten Fahrzeug nicht verfügbar")
+
+
+def _plain_only(access: Access) -> None:
+    """Inhalte lesende/auswertende Endpunkte: verschlüsselt → 501 (Phase 2b-2), Umstellung läuft → 423."""
+    e2e_sync.require_plain(access.crypto_mode)
 
 
 def _require_admin_web(access: Access) -> None:
@@ -691,24 +704,36 @@ def get_changes(access: TenantAccess, db: DB, since: Annotated[int, Query(ge=0)]
     fremde Fahrten maskiert (docs/FAHRZEUG-TEILEN.md).
     Rate-Limit gestaffelt (Review X7): since=0 (Vollabgleich) RATE_FULL_SYNC; liegt `since` mehr als CHANGES_MAX
     Revisionen hinter dem Stand (weitere Seiten eines Vollabgleichs bzw. since=1 statt 0) RATE_DEEP_SYNC;
-    inkrementell nur die allgemeinen Limits."""
+    inkrementell nur die allgemeinen Limits.
+    Verschlüsseltes Fahrzeugbuch (app.e2e_sync): je Eintrag Metadaten + Umschlag (`env`), keine Maskierung (die
+    Schlüsselstufen regeln das Lesen), Scope-Filter wie bisher. Während der Umstellung 423 (gemischter Stand)."""
     db.refresh(access.tenant)
+    e2e_sync.require_not_migrating(access.crypto_mode)
     if since == 0:
         _rate(access, "changes0", "RATE_FULL_SYNC", 10)
     elif access.tenant.seq - since > CHANGES_MAX:
         _rate(access, "changes-deep", "RATE_DEEP_SYNC", 60)
+    if access.crypto_mode == e2e.ENCRYPTED:
+        return changes_since(db, access.tenant, since, limit, scope=access.vehicle_scope, encrypted=True)
     return changes_since(db, access.tenant, since, limit, mask_private=access.masked, scope=access.vehicle_scope,
                          own_sub=access.own_sub)
 
 
 @app.post("/api/t/{tenant}/sync", response_model=schemas.SyncResponse,
-          responses={503: {"description": "Datenbank vorübergehend nicht verfügbar – später erneut senden"}})
+          responses={409: {"description": "Op-Format passt nicht zum Fahrzeugbuch (Klartext ↔ verschlüsselt)"},
+                     423: {"description": "Fahrzeugbuch wird gerade verschlüsselt"},
+                     503: {"description": "Datenbank vorübergehend nicht verfügbar – später erneut senden"}})
 def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
     _require_write(access)
     try:
         tenant = _locked_tenant(db, access)
-        results = apply_ops(db, tenant, access.user, req.ops,
-                            scope_roles=access.share_roles if access.vehicle_scope is not None else None)
+        mode = e2e.mode(db, tenant.id, fresh=True)       # Moduswechsel laufen unter derselben Sperre
+        e2e_sync.check_ops_mode(mode, req.ops)
+        if mode == e2e.ENCRYPTED:
+            results = e2e_sync.apply_ops(db, tenant, access, req.ops)
+        else:
+            results = apply_ops(db, tenant, access.user, req.ops,
+                                scope_roles=access.share_roles if access.vehicle_scope is not None else None)
         maybe_anchor(db, tenant)
         db.commit()
     except SQLAlchemyError as e:
@@ -723,6 +748,7 @@ def post_sync(req: schemas.SyncRequest, access: TenantAccess, db: DB):
 # ---------- Auswertungen ----------
 @app.get("/api/t/{tenant}/vehicles")
 def list_vehicles(access: TenantAccess, db: DB):
+    _plain_only(access)
     q = select(models.Vehicle).where(models.Vehicle.tenant_id == access.tenant.id, models.Vehicle.deleted.is_(False))
     if access.vehicle_scope is not None:
         q = q.where(models.Vehicle.id.in_(sorted(access.vehicle_scope)))
@@ -733,6 +759,7 @@ def list_vehicles(access: TenantAccess, db: DB):
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/stats", response_model=schemas.Stats)
 def get_stats(vid: VehicleId, access: TenantAccess, db: DB):
+    _plain_only(access)
     return vehicle_stats(_vehicle_or_404(db, access, vid, allow_deleted=True))
 
 
@@ -744,6 +771,7 @@ def get_report(
     date_from: Annotated[dt.date | None, Query(alias="from")] = None,
     date_to: Annotated[dt.date | None, Query(alias="to")] = None,
 ):
+    _plain_only(access)
     _report_rate(access)
     date_from, date_to = _period(date_from, date_to)
     _vehicle_or_404(db, access, vid, allow_deleted=True, children=False)
@@ -767,6 +795,7 @@ MonthQ = Annotated[str | None, Query(max_length=7)]
 def trips_check(vid: VehicleId, access: TenantAccess, db: DB, month: Annotated[str, Query(max_length=7)]):
     """km-Kette, Plausibilität und Odometer-Abgleich eines Monats (nur Einträge des Monats laden).
     Teil des Monatsabschlusses → nicht im Fahrzeug-Scope."""
+    _plain_only(access)
     _deny_scope(access)
     first, last = month_bounds(_month(month))
     data = _vehicle_or_404(db, access, vid, allow_deleted=True, date_from=first, date_to=last, children=False)
@@ -778,6 +807,7 @@ def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, ac
                  background: BackgroundTasks):
     """Monatsabschluss (nur abgelaufene Monate, lokale Zeit): Fahrten sperren, Namen einfrieren,
     Abschluss ins Journal, signierten Anker erzwingen."""
+    _plain_only(access)
     _deny_scope(access)
     _require_write(access)
     first, last = month_bounds(_month(month))
@@ -803,6 +833,7 @@ def period_close(vid: VehicleId, month: MonthPath, req: schemas.CloseRequest, ac
 @app.get("/api/t/{tenant}/vehicles/{vid}/logbook.pdf", response_class=Response)
 def get_logbook(vid: VehicleId, access: TenantAccess, db: DB, month: MonthQ = None,
                 date_from: DateFrom = None, date_to: DateTo = None):
+    _plain_only(access)
     _report_rate(access)
     if month is None and date_from is None and date_to is None:
         month = current_month()
@@ -829,6 +860,7 @@ def _csv_rows(access: Access, vid: str, date_from: dt.date, date_to: dt.date):
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/trips.csv", response_class=Response)
 def get_trips_csv(vid: VehicleId, access: TenantAccess, db: DB, date_from: DateFrom = None, date_to: DateTo = None):
+    _plain_only(access)
     _report_rate(access)
     date_from, date_to = _period(date_from, date_to, max_days=LOGBOOK_MAX_DAYS)
     name = _vehicle_or_404(db, access, vid, allow_deleted=True, children=False).vehicle.name
@@ -843,6 +875,7 @@ YearQ = Annotated[int | None, Query(ge=2000, le=2100)]
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report")
 def get_year_report(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
+    _plain_only(access)
     _deny_scope(access)
     _report_rate(access)
     data = _vehicle_or_404(db, access, vid, allow_deleted=True)
@@ -851,6 +884,7 @@ def get_year_report(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = 
 
 @app.get("/api/t/{tenant}/vehicles/{vid}/year-report.pdf", response_class=Response)
 def get_year_report_pdf(vid: VehicleId, access: TenantAccess, db: DB, year: YearQ = None):
+    _plain_only(access)
     _deny_scope(access)
     _report_rate(access)
     year = year or today().year
@@ -924,14 +958,23 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
                         access: Annotated[Access, Depends(_write_access)],
                         body: Annotated[bytes, Depends(_raw_body)]):
     """Datei zu bestehenden Beleg-Metadaten hochladen (Roh-Body, Content-Type = mime der Metadaten).
-    Idempotent; eine gespeicherte Datei wird nie überschrieben."""
+    Idempotent; eine gespeicherte Datei wird nie überschrieben.
+    Verschlüsselter Beleg (Umschlag in `env`): Body = Chiffrat (n‖ct‖tag, docs/KRYPTO-FELDER.md §4) mit
+    Content-Type application/octet-stream; geprüft werden nur Grösse/SHA-256 des Chiffrats (blob_size/blob_sha256
+    der Op), keine Bildprüfung, kein Webhook."""
     att = _attachment_or_404(db, access, aid, write=True)
-    if len(body) > schemas.MAX_ATTACHMENT_BYTES:
+    e2e_sync.require_not_migrating(access.crypto_mode)
+    cipher = att.env is not None
+    mime = e2e_sync.CIPHER_MIME if cipher else att.mime
+    if len(body) > schemas.MAX_ATTACHMENT_BYTES + (e2e_sync.BLOB_OVERHEAD if cipher else 0):
         raise _upload_rejected(status.HTTP_413_CONTENT_TOO_LARGE, "Anfrage zu gross", "too_large")
-    if _media_type(request.headers.get("content-type")) != att.mime:
+    if cipher and att.sha256 is None:
+        raise _upload_rejected(status.HTTP_409_CONFLICT, "Beleg ohne Dateiangaben (blob_sha256/blob_size)",
+                               "no_blob_meta")
+    if _media_type(request.headers.get("content-type")) != mime:
         raise _upload_rejected(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                                "Content-Type entspricht nicht dem Beleg (mime)", "content_type")
-    if not content_matches(att.mime, body):
+    if not cipher and not content_matches(att.mime, body):
         raise _upload_rejected(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                                f"Dateiinhalt ist kein {EXTENSIONS.get(att.mime, att.mime).upper()} (Magic Bytes)",
                                "magic_bytes")
@@ -950,7 +993,7 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
             raise _upload_rejected(status.HTTP_507_INSUFFICIENT_STORAGE,
                                    f"Speicherkontingent für Belege erschöpft (max. {quota // (1024 * 1024)} MB je "
                                    "Mandant)", "quota")
-        if not st.put(access.tenant.id, att.id, body, att.mime, att.sha256):   # parallel gespeichert
+        if not st.put(access.tenant.id, att.id, body, mime, att.sha256):   # parallel gespeichert
             return _existing_blob(st, db, access, att)
     except StorageError as e:
         raise _storage_unavailable() from e
@@ -958,7 +1001,7 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
         log.error("Beleg %s: Speichern fehlgeschlagen (%s)", att.id, type(e).__name__)
         raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "Datei konnte nicht gespeichert werden") from e
     mark_uploaded(db, access.tenant.id, att.id, att.sha256)    # Existenz belegt → späteres Fehlen ist ein Befund
-    if url := webhook_url():
+    if not cipher and (url := webhook_url()):
         background.add_task(send_webhook, url, {
             "event": "attachment.uploaded", "tenant": access.tenant.slug, "attachment_id": att.id,
             "kind": att.kind, "fuel_id": att.fuel_id, "maintenance_id": att.maintenance_id,
@@ -970,12 +1013,17 @@ def put_attachment_blob(aid: AttachmentId, request: Request, background: Backgro
 
 @app.get("/api/t/{tenant}/attachments/{aid}/blob", response_class=FileResponse)
 def get_attachment_blob(aid: AttachmentId, access: TenantAccess, db: DB):
-    """Datei eines Belegs (auch stornierter Belege: revisionssicher abrufbar)."""
+    """Datei eines Belegs (auch stornierter Belege: revisionssicher abrufbar). Verschlüsselter Beleg: das
+    gespeicherte Chiffrat als application/octet-stream (entschlüsselt nur der Client)."""
     att = _attachment_or_404(db, access, aid)
-    name = f"Beleg_{att.kind}_{att.id[:8]}.{EXTENSIONS.get(att.mime, 'bin')}"
+    cipher = att.env is not None
+    if cipher and att.sha256 is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Datei nicht vorhanden")
+    name = f"Beleg_{att.id[:8]}.bin" if cipher else f"Beleg_{att.kind}_{att.id[:8]}.{EXTENSIONS.get(att.mime, 'bin')}"
+    mime = e2e_sync.CIPHER_MIME if cipher else att.mime
     _release(db)
     try:
-        return storage().response(access.tenant.id, att.id, att.mime, {
+        return storage().response(access.tenant.id, att.id, mime, {
             "Content-Disposition": content_disposition(name, "inline"),
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -991,6 +1039,7 @@ def get_attachment_blob(aid: AttachmentId, access: TenantAccess, db: DB):
 def get_history(entity: str, eid: str, access: TenantAccess, db: DB):
     """Revisionsverlauf eines Objekts. Leserolle: Privatmaskierung. Fahrzeug-Scope: nur Objekte der
     freigegebenen Fahrzeuge (sonst 404, auch Orte/Kunden/Regeln), fremde Fahrten in allen Ständen maskiert."""
+    _plain_only(access)
     if entity not in ENTITIES:
         raise _not_found("Unbekannter Objekttyp")
     eid = _uuid_or_404(eid, "Objekt nicht gefunden")
@@ -1089,6 +1138,7 @@ def get_activity(access: TenantAccess, db: DB,
                  before_seq: Annotated[int | None, Query(ge=1)] = None):
     """Letzte Änderungen (neueste zuerst) als Kurztexte; weiter mit before_seq=next_before_seq.
     Leserolle: Privatfahrten maskiert („Privatfahrt · 22 km“)."""
+    _plain_only(access)
     _deny_scope(access)
     _rate(access, "activity", "RATE_ACTIVITY", 60)
     return activity(db, access.tenant.id, limit, before_seq, mask=access.masked)

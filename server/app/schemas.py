@@ -46,7 +46,7 @@ class SharedVehicle(BaseModel):
     tenant: str
     tenant_name: str
     vehicle_id: str
-    vehicle_name: str
+    vehicle_name: str | None        # None: verschlüsseltes Fahrzeugbuch (Name nur im Umschlag)
     role: ShareRole
 
 
@@ -60,7 +60,7 @@ class Me(BaseModel):
 
 class VehicleRef(BaseModel):
     id: str
-    name: str
+    name: str | None                # None: verschlüsseltes Fahrzeugbuch
     plate: str | None
 
 
@@ -474,6 +474,22 @@ class CloseRequest(Clean):
 
 
 # ---------- Sync-Protokoll ----------
+class EnvMeta(Clean):
+    """Klartext-Metadaten einer Op mit Umschlag, die nicht im Umschlag stehen (vom Server gegen das signierte
+    `vehicle` geprüft): Elternobjekt von Wartungspositionen/-material, Bezug eines Belegs, Prüfsumme/Grösse der
+    verschlüsselten Datei."""
+    model_config = ConfigDict(extra="forbid")
+    maintenance_id: str | None = None
+    fuel_id: str | None = None
+    blob_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    blob_size: int | None = Field(default=None, ge=1, le=MAX_ATTACHMENT_BYTES + 28)   # + Nonce und Tag
+
+    @field_validator("maintenance_id", "fuel_id")
+    @classmethod
+    def _uuid(cls, v: str | None) -> str | None:
+        return None if v is None else str(uuid.UUID(v))
+
+
 class SyncOp(Clean):
     op_id: str = Field(min_length=8, max_length=64)
     entity: Literal["vehicle", "odometer", "fuel", "maintenance", "maintenance_item", "maintenance_material",
@@ -486,6 +502,9 @@ class SyncOp(Clean):
     client_ts: str | None = Field(default=None, max_length=40)  # Erfassungszeitpunkt auf dem Gerät
     # Begründung für Storno/Korrektur in einem abgeschlossenen Monat (mind. 10 Zeichen)
     reason: str | None = Field(default=None, max_length=300)
+    # Verschlüsselter Mandant (app.e2e_sync): signierter Umschlag statt `data`, dazu unsignierte Elternverweise
+    env: dict | None = None
+    meta: EnvMeta | None = None
 
     @field_validator("id")
     @classmethod

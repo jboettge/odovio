@@ -32,8 +32,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import select
 
-from . import classify, geo, security, shares, state, vision
+from . import classify, geo, models, security, shares, state, vision
 from .auth import TENANT_SLUG, User, can_write, require_user
 from .classify import PrivateTrip, SuggestRequest
 from .db import SessionLocal
@@ -155,7 +156,18 @@ def write_access(tenant: str, user: CurrentUser) -> User:
     security.set_tenant(slug)
     if not can_write(role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur Lesezugriff auf diesen Mandanten")
+    _plain_only(slug)
     return user
+
+
+def _plain_only(slug: str) -> None:
+    """KI-Funktionen sehen Klartext: für verschlüsselte Fahrzeugbücher 501 (Phase 2b-2), während der Umstellung
+    423."""
+    from . import e2e, e2e_sync  # Zirkelimport vermeiden
+    with SessionLocal() as db:
+        tid = db.scalar(select(models.Tenant.id).where(models.Tenant.slug == slug))
+        mode = e2e.mode(db, tid) if tid is not None else e2e.PLAIN
+    e2e_sync.require_plain(mode)
 
 
 def _upstream(e: Exception, what: str) -> HTTPException:

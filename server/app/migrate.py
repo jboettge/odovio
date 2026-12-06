@@ -18,7 +18,9 @@ Schema-Versionen: Alembic (server/alembic, Baseline-Revision 0001 = Schema inkl.
   auf PostgreSQL CONCURRENTLY; 0004 = Tabelle verify_checkpoints (Prüfstand der inkrementellen Integritätsprüfung),
   idempotent; 0005 = vehicles.vin (VIN/Fahrgestellnummer, nullable), idempotent; 0006 = Tabellen vehicle_shares/
   vehicle_invites (Fahrzeug teilen), idempotent; 0007 = Tabellen account_keys/account_unlocks/key_grants/
-  tenant_crypto (Verschlüsselung Variante B, Phase 2a), idempotent, compatible_with_previous).
+  tenant_crypto (Verschlüsselung Variante B, Phase 2a), idempotent, compatible_with_previous; 0008 = Spalte env in
+  allen synchronisierten Tabellen, trips.period, Tabelle revision_wraps, NOT NULL der Inhaltsspalten aufgehoben
+  (Phase 2b-1, Umschläge), idempotent, NICHT kompatibel mit dem Code von 0007).
   neue DB                      → alembic upgrade head
   Bestand ohne alembic_version → fehlende Spalten/Tabellen/Indizes nachrüsten, auf Baseline stempeln,
                                  dann upgrade head

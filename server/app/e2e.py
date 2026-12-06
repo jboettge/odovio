@@ -1,7 +1,8 @@
 """Verschlüsselung Variante B, Phase 2a (docs/KONZEPT-E2E.md Kap. 0, docs/KRYPTO-SPEC.md): Schlüsselkennungen,
 Mitgliederrollen beliebiger Personen, Zuteilungsregeln und Schlüssel je Anfrage (`Odovio-Keys`).
 
-Nur Infrastruktur: Fachdaten werden noch im Klartext gespeichert und gelesen (Phase 2b).
+Modus je Mandant (`mode`): plain | migrating | encrypted. Speichern/Sync verschlüsselter Mandanten: app.e2e_sync,
+Umstellung: app.e2e_migration, Umpacken: app.e2e_rewrap (Phase 2b-1); Lesen/Entschlüsseln für Berichte folgt (2b-2).
 
 Mitgliederrollen fremder Personen (Empfänger einer Zuteilung): Mitgliedschaften stehen heute nur in Keycloak
 (Token-Gruppen). Für den Aufrufer gilt seine Rolle aus dem Token. Für andere Personen:
@@ -79,6 +80,19 @@ def now_iso() -> str:
 def gens(db: Session, tenant_id: int) -> dict[str, int]:
     row = db.get(models.TenantCrypto, tenant_id)
     return json.loads(row.gens) if row is not None else {}
+
+
+PLAIN, MIGRATING, ENCRYPTED = "plain", "migrating", "encrypted"
+
+
+def mode(db: Session, tenant_id: int, fresh: bool = False) -> str:
+    """plain | migrating | encrypted (ohne Zeile: plain). fresh: an der Identity-Map vorbei neu lesen (nach dem
+    Sperren der Mandantenzeile – Moduswechsel laufen immer unter dieser Sperre, app.e2e_migration)."""
+    if fresh:
+        value = db.scalar(select(models.TenantCrypto.mode).where(models.TenantCrypto.tenant_id == tenant_id))
+        return value or PLAIN
+    row = db.get(models.TenantCrypto, tenant_id)
+    return row.mode if row is not None else PLAIN
 
 
 def locked_crypto(db: Session, tenant_id: int) -> models.TenantCrypto:
