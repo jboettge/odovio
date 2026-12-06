@@ -1,0 +1,334 @@
+{
+  "suite": "odovio-v1",
+  "note": "Bytes als Hex, Felder b64 wie im Protokoll; HPKE-Blobs nur entschlüsseln.",
+  "T": [
+    {
+      "items": [
+        "odovio-v1 rec",
+        "t",
+        "trip",
+        0,
+        17,
+        ""
+      ],
+      "hex": "0000000d6f646f76696f2d76312072656300000001740000000474726970000000013000000002313700000000"
+    },
+    {
+      "items_hex": [
+        "00ff",
+        ""
+      ],
+      "hex": "0000000200ff00000000"
+    }
+  ],
+  "b64": {
+    "valid": [
+      {
+        "hex": "",
+        "b64": ""
+      },
+      {
+        "hex": "66",
+        "b64": "Zg"
+      },
+      {
+        "hex": "666f",
+        "b64": "Zm8"
+      },
+      {
+        "hex": "666f6f",
+        "b64": "Zm9v"
+      },
+      {
+        "hex": "fbfffe",
+        "b64": "-__-"
+      }
+    ],
+    "invalid": [
+      "Zg==",
+      "Zg=",
+      "Z",
+      "+/8",
+      "Zh",
+      "ab$c"
+    ]
+  },
+  "hkdf": [
+    {
+      "ikm": "9920a2277b477818b245595efde3f95b297cc257a99fe0f80fc9517d72375bb2",
+      "salt": "",
+      "info": "6f646f76696f207465737420696e666f",
+      "okm": "92004cf780d82b99530299ab037b0bf8e7ac5f5678795e718f8ba8020375c373"
+    }
+  ],
+  "aead": [
+    {
+      "key": "f43ab18fa1f404a8418bc249cf934fe802bb5b021832a00302e4de62f0b4bcb3",
+      "nonce": "4784ef33215657b5aaafd9f4",
+      "aad": "000000036161640000000178",
+      "pt": "6f646f76696f",
+      "blob": "4784ef33215657b5aaafd9f435f6c9b3a8f8c373c4b6856d090465ed771351466cda"
+    },
+    {
+      "key": "f43ab18fa1f404a8418bc249cf934fe802bb5b021832a00302e4de62f0b4bcb3",
+      "nonce": "4784ef33215657b5aaafd9f4",
+      "aad": "",
+      "pt": "",
+      "blob": "4784ef33215657b5aaafd9f40d2f23174e9f3c243973827f85815570"
+    }
+  ],
+  "account": {
+    "x25519_sk": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d",
+    "x25519_pk": "c8efe43ebf793a6150a33e3ffc801a8a4f0ec8cce08793450443c7174975f341",
+    "ed25519_seed": "9a5ec3769740e36e4028844dae3e899b382eceba6e28ca5e240e2df2c603d340",
+    "ed25519_pk": "e423972899eb480ce4a6cc913340e9d51003cbea1f58c45ed1f2994a6edde7ad",
+    "akb": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d9a5ec3769740e36e4028844dae3e899b382eceba6e28ca5e240e2df2c603d340",
+    "msg": "6f646f76696f207369676e2074657374",
+    "sig": "5ce027ff1f0c7a3cabf6547e5afe1ab8f6a01a02039c2ffcb2074ccac426187d4d38f72acc1265ba6a4f41cb33dfacbdec10e494b694d22cf2ac7ae7377efc0a"
+  },
+  "recovery": {
+    "rk": "787f0cfaa2c51c88f6e67a2a61884c7678f3536dbb4e1d655184bb3c9e25aabb",
+    "code": "F1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7EG",
+    "decode_ok": [
+      "F1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7EG",
+      "f1zgs-yn2rm-e8hxq-6f8n6-322ce-swf6m-vdqd7-1tsah-gjxks-7h5na-xy7eg",
+      "F1ZGSYN2RME8HXQ6F8N6322CESWF6MVDQD71TSAHGJXKS7H5NAXY7EG",
+      "F1ZGS YN2RM E8HXQ 6F8N6 322CE SWF6M VDQD7 1TSAH GJXKS 7H5NA XY7EG",
+      "FIZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-ITSAH-GJXKS-7H5NA-XY7EG"
+    ],
+    "decode_fail": [
+      "F1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7E0",
+      "F1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7",
+      "F1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7EG0",
+      "U1ZGS-YN2RM-E8HXQ-6F8N6-322CE-SWF6M-VDQD7-1TSAH-GJXKS-7H5NA-XY7EG"
+    ]
+  },
+  "unlock": [
+    {
+      "method": "recovery",
+      "secret": "787f0cfaa2c51c88f6e67a2a61884c7678f3536dbb4e1d655184bb3c9e25aabb",
+      "sub": "8f1c2e4a-0000-4000-8000-000000000001",
+      "cred_id": "",
+      "nonce": "ee809da8a08c13f67bd0597a",
+      "uwk": "cc9037a6f76db0d5bc279f77e26d01c952e1feaee8917fc88b9fefc9efcf6bb1",
+      "akb": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d9a5ec3769740e36e4028844dae3e899b382eceba6e28ca5e240e2df2c603d340",
+      "blob": "ee809da8a08c13f67bd0597a54a83c00f68aa823a4867e107560933463e6ac891c762ab426ad692d9c1230d503d81b691a3be6fce1b16d79ec40e4f978b0f595c11829b1c62c41bf0d843fe3a6c00c580aa38c85e67eb9143d1e0ae3"
+    },
+    {
+      "method": "passkey",
+      "secret": "4cb7785f69b09779531cfbb80fe1179ed4eb1a6f89bd2a102b28ae13215a28b8",
+      "sub": "8f1c2e4a-0000-4000-8000-000000000001",
+      "cred_id": "4lQEplwxOevlqBrHRpDppA",
+      "nonce": "dd39fdd0a33f1f30573d1f62",
+      "uwk": "5d4b90e8ae10ede83a25dd682e789db10c59731096ebc8a30897c7e515a020c9",
+      "akb": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d9a5ec3769740e36e4028844dae3e899b382eceba6e28ca5e240e2df2c603d340",
+      "blob": "dd39fdd0a33f1f30573d1f6266508b0f1ba7998932f458b791b134085970c8ff618366f173ec6d16436792405e38b4b21a61fee42ce744c388efb6b08c4db061d5f94660af15fa9093830b74a3a06e45368f42918f37c2a28287434b"
+    },
+    {
+      "method": "device",
+      "secret": "c224dd43a83f71139eb64dbbf0792e0c70e350bd8d0800a47766647996bb7d36",
+      "sub": "8f1c2e4a-0000-4000-8000-000000000001",
+      "cred_id": "pair-1",
+      "nonce": "41c97f8d44d05e9a4e24f21e",
+      "uwk": "8e581e8a70f544d2a35b05027233a652315d1e6615affabc526e77af39bbe107",
+      "akb": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d9a5ec3769740e36e4028844dae3e899b382eceba6e28ca5e240e2df2c603d340",
+      "blob": "41c97f8d44d05e9a4e24f21ee1333bcfcc116a2924cae34f54a0bf04c36537d7498fc03589d0edd40f80754e9a866c70bcb73de253ec9ee5751f6b7801da5871639a7c3784fc918d908a5d3d4a9a0ba4111d19833fad7b7120cd46f7"
+    }
+  ],
+  "prf_salt": "3332ca7f9f71325472a0b83750708113cad25887c0c29ff7c79b4a69b2e1d55d",
+  "grant": {
+    "tenant": "familie-muster-7k2q",
+    "kid": "familie-muster-7k2q/read/1",
+    "recipient_sub": "8f1c2e4a-0000-4000-8000-000000000001",
+    "recipient_x25519_sk": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d",
+    "recipient_x25519_pk": "c8efe43ebf793a6150a33e3ffc801a8a4f0ec8cce08793450443c7174975f341",
+    "hpke": "49203c64c2625a988d7e992cf7f827af11d28a03f49a7f000bb068f75980954b42b94938d23b33a59aefd730ae9bce4cbcc3050f17be2531ad952582a320dfd0b216d06e3afe3a752394bc0ef29a912a",
+    "lk": "f23bab9360bea810d262704375bbdf18fcb537666952cd520cc0507acf95f87b",
+    "granter_sub": "8f1c2e4a-0000-4000-8000-000000000009",
+    "granter_ed25519_pk": "9bdf6d9b0f015ad544bb2d2b12c22fb9687a4e619f396b55aedb6d9f6eed5006",
+    "sig_input": "000000136f646f76696f2d7631206772616e742d7369670000001366616d696c69652d6d75737465722d376b32710000001a66616d696c69652d6d75737465722d376b32712f726561642f310000002438663163326534612d303030302d343030302d383030302d30303030303030303030303100000020c8efe43ebf793a6150a33e3ffc801a8a4f0ec8cce08793450443c7174975f3410000002438663163326534612d303030302d343030302d383030302d3030303030303030303030390000005049203c64c2625a988d7e992cf7f827af11d28a03f49a7f000bb068f75980954b42b94938d23b33a59aefd730ae9bce4cbcc3050f17be2531ad952582a320dfd0b216d06e3afe3a752394bc0ef29a912a",
+    "sig": "76f8be1c6a6e95a4019f53a508b36f0908c89a231a9b89ded0c950b4691cc783708a5cc6fdf725eaf22d2eb744f5f95b6c12169cdf99f502b3265f705f197d0f"
+  },
+  "invite": {
+    "secret": "cbd0ef1b1c6b9a5443f0b5fec46316f4ab1bc8dc7e410821dedcc3847d20226c",
+    "secret_b64": "y9DvGxxrmlRD8LX-xGMW9KsbyNx-QQgh3tzDhH0gImw",
+    "tenant": "familie-muster-7k2q",
+    "invite_id": "inv-0001",
+    "keys": [
+      {
+        "kid": "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1",
+        "lk": "35187d6016409558c184824dd59838ff016963832621114c4897045119916384"
+      },
+      {
+        "kid": "familie-muster-7k2q/read/1",
+        "lk": "f23bab9360bea810d262704375bbdf18fcb537666952cd520cc0507acf95f87b"
+      }
+    ],
+    "nonce": "a63d2daca5d7b26a7d4aad83",
+    "blob": "a63d2daca5d7b26a7d4aad83c1164d8638ac24cb821be734f02e16bcf7b5d9be5d4c3ffe8953839fa3804e68a67cc66ac02c56ce7877cc19144acb2d3e9dcef89bd65923b20a48d9b22e3656e3c823504843dfb13664d949070f76e1faa90b75b2b116335156bde5d930f0f185d6091352f0818e2da09ac775c707a59d37fb17ab1f554bd81c72b6046fe0a1b90efea285d8f814ab71df2bd81dc7e55f8f079a6c62dd1db51125812fd288daa5a44e0c3252c0afc9ef7bdd6c25a6ff5873b0695ad0dbc8"
+  },
+  "record": {
+    "author_ed25519_pk": "e423972899eb480ce4a6cc913340e9d51003cbea1f58c45ed1f2994a6edde7ad",
+    "level_keys": {
+      "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1": "35187d6016409558c184824dd59838ff016963832621114c4897045119916384",
+      "familie-muster-7k2q/read/1": "f23bab9360bea810d262704375bbdf18fcb537666952cd520cc0507acf95f87b",
+      "familie-muster-7k2q/priv/2": "9187e3b3967c5db78b957adaac7f2207078d7caa008503c35b51a2da1d0dddbf"
+    },
+    "account_sub": "8f1c2e4a-0000-4000-8000-000000000001",
+    "account_x25519_sk": "7b97dd3d9a94187f26e472691e1bd949f16d7a1c7b58afb6324d3b6ed777db3d",
+    "envelope": {
+      "v": 1,
+      "tenant": "familie-muster-7k2q",
+      "type": "trip",
+      "id": "5a0c9d2b-2222-4222-8222-000000000003",
+      "version": 3,
+      "deleted": false,
+      "vehicle": "3d6f0b1e-1111-4111-8111-000000000002",
+      "period": "2026-12",
+      "parts": {
+        "core": {
+          "n": "ODS6lATboZ6ObDw9",
+          "ct": "Zxg6gMikEZOTysIaCNFeWGmp9_hN0ijWaZpQ8RME0sgi-_NQ-6j9JIEtTAMBylcMdvunHHjkaMXIipBeRWnqteHV3kWozWdPotv7GYzvKucvOgM7RUiVLwbcPbXpaO4pDGdi-TJqA1zEb4UO-g",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1",
+              "n": "palungVAo8icGCNo",
+              "ct": "frES_JJHP-NmZmpAKMHRn7gpxXepcLdj4-PgnfFCWwY2il7eJWgmZkVXeYvXskbc"
+            }
+          ]
+        },
+        "detail": {
+          "n": "X4mbOFdFOeOTjSxN",
+          "ct": "zs6kCkNnp-J58yogZMfX9xNAY5vKNzMF3ClGNjRCI4c_bWjsU6nMYjspbBy5RVm3l2WTxQDdSnQtceZcxAc",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/read/1",
+              "n": "gDEn7yT_gqpyyQnH",
+              "ct": "cgsZH76nzfVAbJpVm0bQtzbq26PFtS5YaljtJyJhM1NAWPwLwPtbL3mwRXrGi8ak"
+            },
+            {
+              "kid": "acct:8f1c2e4a-0000-4000-8000-000000000001",
+              "hpke": "81x98JzEkK0_aomn_Y7BeIircWOQS6ujkRTcxtlmkgffi52IOv1IWonNThJmmR0SnYtj43BvHfL1i8B8nda-X-uMJzbptE1Mz1GOkVFAHLs"
+            }
+          ]
+        }
+      },
+      "author": "8f1c2e4a-0000-4000-8000-000000000001",
+      "sig": "fWgpFqO9CaoUlpCBYvc7JJ_sDcL_ELnR6WkRinkAkb4x3CZdHFq9viMnnLjPSz6DuGwRiU3y0KuiX5je7BcgCA"
+    },
+    "sig_input": "000000116f646f76696f2d7631207265632d7369670000001366616d696c69652d6d75737465722d376b327100000004747269700000002435613063396432622d323232322d343232322d383232322d303030303030303030303033000000013300000001300000002433643666306231652d313131312d343131312d383131312d30303030303030303030303200000007323032362d313200000004636f72650000000c3834ba9404dba19e8e6c3c3d0000006d67183a80c8a4119393cac21a08d15e5869a9f7f84dd228d6699a50f11304d2c822fbf350fba8fd24812d4c0301ca570c76fba71c78e468c5c88a905e4569eab5e1d5de45a8cd674fa2dbfb198cef2ae72f3a033b4548952f06dc3db5e968ee290c6762f9326a035cc46f850efa0000000664657461696c0000000c5f899b38574539e3938d2c4d0000003ececea40a4367a7e279f32a2064c7d7f71340639bca373305dc294636344223873f6d68ec53a9cc623b296c1cb94559b7976593c500dd4a742d71e65cc407",
+    "expect": {
+      "core": "{\"km_start\":53410,\"km_end\":53423,\"driver\":\"Jakob Muster\",\"start\":\"2026-12-05T07:38:00+01:00\"}",
+      "detail": "{\"purpose\":\"Kunde Bern\",\"category\":\"business\"}"
+    },
+    "deks": {
+      "core": "6b01cd59cb546ac9705ed50f3f2a773f08761942c86478870aca21b184976500",
+      "detail": "125a9a3b7f4386c5759ad57ab67be112129a032b61df67d1086e9000b7d3c604"
+    },
+    "fail_signature": {
+      "v": 1,
+      "tenant": "familie-muster-7k2q",
+      "type": "trip",
+      "id": "5a0c9d2b-2222-4222-8222-000000000003",
+      "version": 3,
+      "deleted": false,
+      "vehicle": "3d6f0b1e-1111-4111-8111-000000000002",
+      "period": "2026-11",
+      "parts": {
+        "core": {
+          "n": "ODS6lATboZ6ObDw9",
+          "ct": "Zxg6gMikEZOTysIaCNFeWGmp9_hN0ijWaZpQ8RME0sgi-_NQ-6j9JIEtTAMBylcMdvunHHjkaMXIipBeRWnqteHV3kWozWdPotv7GYzvKucvOgM7RUiVLwbcPbXpaO4pDGdi-TJqA1zEb4UO-g",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1",
+              "n": "palungVAo8icGCNo",
+              "ct": "frES_JJHP-NmZmpAKMHRn7gpxXepcLdj4-PgnfFCWwY2il7eJWgmZkVXeYvXskbc"
+            }
+          ]
+        },
+        "detail": {
+          "n": "X4mbOFdFOeOTjSxN",
+          "ct": "zs6kCkNnp-J58yogZMfX9xNAY5vKNzMF3ClGNjRCI4c_bWjsU6nMYjspbBy5RVm3l2WTxQDdSnQtceZcxAc",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/read/1",
+              "n": "gDEn7yT_gqpyyQnH",
+              "ct": "cgsZH76nzfVAbJpVm0bQtzbq26PFtS5YaljtJyJhM1NAWPwLwPtbL3mwRXrGi8ak"
+            },
+            {
+              "kid": "acct:8f1c2e4a-0000-4000-8000-000000000001",
+              "hpke": "81x98JzEkK0_aomn_Y7BeIircWOQS6ujkRTcxtlmkgffi52IOv1IWonNThJmmR0SnYtj43BvHfL1i8B8nda-X-uMJzbptE1Mz1GOkVFAHLs"
+            }
+          ]
+        }
+      },
+      "author": "8f1c2e4a-0000-4000-8000-000000000001",
+      "sig": "fWgpFqO9CaoUlpCBYvc7JJ_sDcL_ELnR6WkRinkAkb4x3CZdHFq9viMnnLjPSz6DuGwRiU3y0KuiX5je7BcgCA"
+    },
+    "fail_open_core": {
+      "v": 1,
+      "tenant": "familie-muster-7k2q",
+      "type": "trip",
+      "id": "5a0c9d2b-2222-4222-8222-000000000003",
+      "version": 3,
+      "deleted": false,
+      "vehicle": "3d6f0b1e-1111-4111-8111-000000000002",
+      "period": "2026-12",
+      "parts": {
+        "core": {
+          "n": "ODS6lATboZ6ObDw9",
+          "ct": "Zxg6gMikEZOTysIaCNFeWGmp9_hN0ijWaZpQ8RME0sgi-_NQ-6j9JIEtTAMBylcMdvunHHjkaMXIipBeRWnqteHV3kWozWdPotv7GYzvKucvOgM7RUiVLwbcPbXpaO4pDGdi-TJqA1zEb4UO-g",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1",
+              "n": "palungVAo8icGCNo",
+              "ct": "cgsZH76nzfVAbJpVm0bQtzbq26PFtS5YaljtJyJhM1NAWPwLwPtbL3mwRXrGi8ak"
+            }
+          ]
+        },
+        "detail": {
+          "n": "X4mbOFdFOeOTjSxN",
+          "ct": "zs6kCkNnp-J58yogZMfX9xNAY5vKNzMF3ClGNjRCI4c_bWjsU6nMYjspbBy5RVm3l2WTxQDdSnQtceZcxAc",
+          "wraps": [
+            {
+              "kid": "familie-muster-7k2q/read/1",
+              "n": "gDEn7yT_gqpyyQnH",
+              "ct": "cgsZH76nzfVAbJpVm0bQtzbq26PFtS5YaljtJyJhM1NAWPwLwPtbL3mwRXrGi8ak"
+            },
+            {
+              "kid": "acct:8f1c2e4a-0000-4000-8000-000000000001",
+              "hpke": "81x98JzEkK0_aomn_Y7BeIircWOQS6ujkRTcxtlmkgffi52IOv1IWonNThJmmR0SnYtj43BvHfL1i8B8nda-X-uMJzbptE1Mz1GOkVFAHLs"
+            }
+          ]
+        }
+      },
+      "author": "8f1c2e4a-0000-4000-8000-000000000001",
+      "sig": "fWgpFqO9CaoUlpCBYvc7JJ_sDcL_ELnR6WkRinkAkb4x3CZdHFq9viMnnLjPSz6DuGwRiU3y0KuiX5je7BcgCA"
+    },
+    "note": "detail ist zusätzlich per HPKE an acct:{sub} eingepackt; open mit account_x25519_sk muss gelingen; fail_signature: Signatur ungültig; fail_open_core: core mit Stufenschlüssel nicht entschlüsselbar"
+  },
+  "request_keys": {
+    "server_sk": "68a0ae32c3849a1bf575ec7cb346f77258215fae92f1690b430a8e306d18abfd",
+    "server_pk": "b9cb268d21b9412c3e87db30a5f01c37356feb4fc5e2a02c8de7bcda3fd2331c",
+    "srv_kid": "srv-20261206",
+    "tenant": "familie-muster-7k2q",
+    "sub": "8f1c2e4a-0000-4000-8000-000000000001",
+    "now": 1796000000,
+    "header": "srv-20261206.XsZW2U8KWHmaYJ7haVkiz86ZShnRSqkXRIlZ3CaJRUIg1BaANH-Q61K8GS1TN6fbTTGOd3omLrl_i2h4KjWXvDQ5fu9EVMXPtPyoKclPa1_BN__vGfp57pyqVD7_ODt0BSWWjzZcy5uK4Jgsq8F_pVoBTg8JKHSFf1ujkRqnxBL-rcbwoRJxFepa6WckspHP41GmkkfFQlOfPQU7uUfPnkQ6kZ6wI-m-G6pIygSl5s91lPyDY9qwnjyBh3JtXiEuDQYi4C6lLI_LrZiKtu_3dWba7aBrslnE8JkuCpUjzPKGV3FKeTE",
+    "keys": [
+      {
+        "kid": "familie-muster-7k2q/read/1",
+        "lk": "f23bab9360bea810d262704375bbdf18fcb537666952cd520cc0507acf95f87b"
+      },
+      {
+        "kid": "familie-muster-7k2q/veh.3d6f0b1e-1111-4111-8111-000000000002/1",
+        "lk": "35187d6016409558c184824dd59838ff016963832621114c4897045119916384"
+      }
+    ],
+    "fail_now": [
+      1796000121,
+      1795999819
+    ],
+    "fail_sub": "8f1c2e4a-0000-4000-8000-00000000000f"
+  }
+}

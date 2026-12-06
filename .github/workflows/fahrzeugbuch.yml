@@ -114,6 +114,9 @@ jobs:
               print("::error::Geschützte Begriffe in App-Intent-Texten:\n" + "\n".join(bad))
               sys.exit(1)
           PY
+      - name: Krypto-Testvektoren odovio-v1 (Kopie im Test-Bundle = docs/crypto/vectors-v1.json)
+        working-directory: .
+        run: cmp docs/crypto/vectors-v1.json ios/Tests/FahrzeugbuchTests/vectors/crypto-vectors-v1.json
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build + Unit-Tests (Simulator, ohne Signierung)
