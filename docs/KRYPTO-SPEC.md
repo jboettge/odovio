@@ -134,7 +134,20 @@ hpke = HPKE.Seal(server_pk, info, pt)
 ```
 Der Server prüft `exp`, `tenant` und `sub` (aus dem Token), hält die Schlüssel nur für die Anfrage im Speicher und loggt den Header nie.
 
-## 7. Fehler
+## 7. Präzisierungen (aus den Umsetzungen)
+
+- `unb64`: Länge `% 4 == 1` und nicht-kanonische End-Bits → Fehler.
+- Wiederherstellungscode: alle Leerraum-Zeichen und `-` werden ignoriert; die 3 Füll-Bits müssen 0 sein.
+- `exp` (Kap. 6): nur Dezimalziffern; führende Nullen werden toleriert. Gültig, wenn `now ≤ exp ≤ now + 300`.
+- «Nach Name sortiert» (Kap. 5): Unicode-Codepunkt-Reihenfolge (Teilnamen sind ASCII).
+- `openPart`: Der erste Wrap mit passendem Schlüssel zählt; schlägt er fehl, ist das ein Fehler (kein Weiterprobieren).
+- `verifyRecord` prüft nur die Signatur. Dass der Schlüssel zu `author` gehört und `author` zu diesem Zeitpunkt
+  Schreibrecht hatte, prüft der Aufrufer.
+- `vehicle`/`period` leer und fehlend werden gleich signiert (`""`).
+- Ed25519-Prüfung strikt nach RFC 8032 (wie OpenSSL; kein ZIP-215).
+- `deleted` ist ein echter Boolean, `v` genau die Zahl `1`.
+
+## 8. Fehler
 
 Jede fehlgeschlagene Prüfung (AEAD-Tag, Signatur, Prüfsumme, Länge, Kodierung) ist ein harter Fehler ohne Teilergebnis.
 Fehlermeldungen nennen nie Schlüssel- oder Klartext-Inhalte.
