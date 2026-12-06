@@ -9,7 +9,7 @@ odovio zeigt sie nur an; Änderungen erfolgen in UMC.
 
 image::web/18-mitglieder.png[Mitglieder]
 
-image::ios/members.png[Mitglieder in der App,width=300]
+image::ios/members.jpg[Mitglieder in der App,width=300]
 
 == Aktivität
 
@@ -43,8 +43,8 @@ Server, Betriebsart, Standardfahrzeug, Auto-Erkennung, Erinnerungen, Datensicher
 
 [cols="1,1"]
 |===
-a|image::ios/settings.png[Einstellungen,width=280]
-a|image::ios/local-settings.png[Einstellungen lokal,width=280]
+a|image::ios/settings.jpg[Einstellungen,width=280]
+a|image::ios/local-settings.jpg[Einstellungen lokal,width=280]
 |===
 
 === Von «Nur auf diesem iPhone» auf Server umziehen
@@ -52,4 +52,4 @@ a|image::ios/local-settings.png[Einstellungen lokal,width=280]
 *Einstellungen › Betriebsart › Mit Server*: Der Assistent meldet am Server an und überträgt alle lokalen Einträge in ein Fahrzeugbuch mit Rolle *Bearbeiten* oder *Verwalten*.
 Vorher eine Datensicherung exportieren.
 
-image::ios/migrate.png[Daten übertragen,width=300]
+image::ios/migrate.jpg[Daten übertragen,width=300]

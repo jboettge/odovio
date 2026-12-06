@@ -13,11 +13,11 @@ image::web/08-wartungen.png[Wartungen]
 
 [cols="1,1,1"]
 |===
-a|image::ios/maintenance.png[Wartungen,width=220]
-a|image::ios/maintenance-detail.png[Wartung mit Checkliste,width=220]
-a|image::ios/material-picker.png[Material wählen,width=220]
+a|image::ios/maintenance.jpg[Wartungen,width=220]
+a|image::ios/maintenance-detail.jpg[Wartung mit Checkliste,width=220]
+a|image::ios/material-picker.jpg[Material wählen,width=220]
 |===
 
 Den Materialkatalog pflegt die Rolle *Bearbeiten* unter *Stammdaten › Material* bzw. in der App unter *Einstellungen*.
 
-image::ios/catalog.png[Materialkatalog,width=300]
+image::ios/catalog.jpg[Materialkatalog,width=300]

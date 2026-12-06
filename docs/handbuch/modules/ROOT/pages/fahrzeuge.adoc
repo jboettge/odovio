@@ -13,8 +13,8 @@ Fahrzeug nach rechts wischen oder lange drücken: direkt tanken.
 
 [cols="1,1"]
 |===
-a|image::ios/list.png[Fahrzeugliste,width=280]
-a|image::ios/overview.png[Fahrzeug-Übersicht,width=280]
+a|image::ios/list.jpg[Fahrzeugliste,width=280]
+a|image::ios/overview.jpg[Fahrzeug-Übersicht,width=280]
 |===
 
 == Fahrzeug-Übersicht

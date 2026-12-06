@@ -9,4 +9,4 @@ Zusätzliche Stände erfasst man unter *Kilometerstände*; die App liest den Tac
 
 image::web/09-kilometerstaende.png[Kilometerstände]
 
-image::ios/odometer.png[Kilometerstand erfassen,width=300]
+image::ios/odometer.jpg[Kilometerstand erfassen,width=300]

@@ -27,7 +27,7 @@ Mit Server (gemeinsam)::
 Fahrzeugbücher mit mehreren Personen, Rollen, Aktivität, signierte Anker und KI-Vorschläge.
 Voraussetzung für die Web-Oberfläche und für das Teilen von Fahrzeugen.
 
-image::ios/mode-choice.png[Betriebsart wählen,width=300]
+image::ios/mode-choice.jpg[Betriebsart wählen,width=300]
 
 == Begriffe
 
@@ -38,4 +38,4 @@ Revision:: Jede Erfassung, Änderung oder Stornierung wird unveränderlich proto
 
 Die App erklärt Begriffe auch unter *Einstellungen › Begriffe erklärt*.
 
-image::ios/glossary.png[Begriffe in der App,width=300]
+image::ios/glossary.jpg[Begriffe in der App,width=300]

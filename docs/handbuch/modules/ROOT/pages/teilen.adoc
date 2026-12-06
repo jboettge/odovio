@@ -28,8 +28,8 @@ image::web/22-fahrzeug-teilen.png[Fahrzeug teilen mit QR-Code]
 
 [cols="1,1"]
 |===
-a|image::ios/share.png[Teilen in der App,width=280]
-a|image::ios/share-list.png[Freigaben,width=280]
+a|image::ios/share.jpg[Teilen in der App,width=280]
+a|image::ios/share-list.jpg[Freigaben,width=280]
 |===
 
 Eine Einladung ist einmal verwendbar und höchstens 7 Tage gültig.
@@ -44,7 +44,7 @@ Unter *Offene Einladungen* lässt sie sich *widerrufen*.
 [cols="2,1"]
 |===
 a|image::web/23-einladung-annehmen.png[Einladung annehmen im Web]
-a|image::ios/invite-preview.png[Einladung annehmen in der App,width=260]
+a|image::ios/invite-preview.jpg[App: vor dem Annehmen anmelden,width=260]
 |===
 
 == Freigabe entziehen

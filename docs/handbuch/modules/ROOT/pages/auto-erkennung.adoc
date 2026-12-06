@@ -6,12 +6,14 @@ Die App kann eine Fahrt automatisch starten und beenden, sobald das iPhone mit d
 
 == Einrichten
 
+Voraussetzung: *Einstellungen › Fahrtenbuch › Fahrten automatisch erkennen* ist eingeschaltet und ein Standardfahrzeug gewählt.
+
 *Einstellungen › Fahrtenbuch › Auto erkennen über*:
 
 CarPlay:: Verbindung mit CarPlay startet die Fahrt.
 Bluetooth (Autoradio, Freisprecher):: Im Auto mit dem Autoradio verbunden sein und *Aktuell verbundenes Gerät als Auto übernehmen*. Je gelerntem Gerät kann ein Fahrzeug festgelegt werden.
 
-image::ios/car-detection.png[Auto-Erkennung einstellen,width=300]
+image::ios/car-detection.jpg[Auto-Erkennung einstellen,width=300]
 
 == Kurzbefehle-Automation (empfohlen)
 
@@ -29,4 +31,4 @@ Mit CarPlay gleich, aber «CarPlay» statt «Bluetooth».
 *Erkennungsprotokoll* zeigt, wann die App eine Verbindung erkannt hat und was daraus wurde.
 Das Protokoll bleibt auf dem iPhone, bis es geteilt wird.
 
-image::ios/detection-log.png[Erkennungsprotokoll,width=300]
+image::ios/detection-log.jpg[Erkennungsprotokoll,width=300]

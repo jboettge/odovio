@@ -23,8 +23,8 @@ Tokens liegen nur im Browser-Tab (sessionStorage).
 
 [cols="1,1"]
 |===
-a|image::ios/onboarding.png[Erster Start,width=280]
-a|image::ios/login.png[Anmeldung,width=280]
+a|image::ios/onboarding.jpg[Erster Start,width=280]
+a|image::ios/login.jpg[Anmeldung,width=280]
 |===
 
 Die App merkt sich Aussteller (Issuer) und Client nach der ersten Anmeldung.

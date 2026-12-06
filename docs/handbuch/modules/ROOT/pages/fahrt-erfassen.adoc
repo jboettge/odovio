@@ -14,8 +14,8 @@ Steht das Fahrzeug einige Minuten still, fragt die App: «Fahrt beenden?»
 
 [cols="1,1"]
 |===
-a|image::ios/trips-recording.png[Aufzeichnung läuft,width=280]
-a|image::ios/running-trip.png[Laufende Fahrt beenden,width=280]
+a|image::ios/trips-recording.jpg[Aufzeichnung läuft,width=280]
+a|image::ios/running-trip.jpg[Laufende Fahrt beenden,width=280]
 |===
 
 == Kurzbefehle, Siri, CarPlay
@@ -36,9 +36,9 @@ Sie lassen sich unter *Einstellungen › Fahrtenbuch* bzw. im Web unter *Stammda
 
 [cols="1,1,1"]
 |===
-a|image::ios/places.png[Orte,width=220]
-a|image::ios/rules.png[Regeln,width=220]
-a|image::ios/home-place.png[Wohnort,width=220]
+a|image::ios/places.jpg[Orte,width=220]
+a|image::ios/rules.jpg[Regeln,width=220]
+a|image::ios/home-place.jpg[Wohnort,width=220]
 |===
 
 image::web/15-stammdaten-orte.png[Orte in den Stammdaten]

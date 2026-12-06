@@ -11,8 +11,8 @@ image::web/04-fahrten.png[Fahrten in der Web-Oberfläche]
 
 [cols="1,1"]
 |===
-a|image::ios/trips.png[Fahrten in der App,width=280]
-a|image::ios/trip-form.png[Fahrt bearbeiten,width=280]
+a|image::ios/trips.jpg[Fahrten in der App,width=280]
+a|image::ios/trip-form.jpg[Fahrt bearbeiten,width=280]
 |===
 
 Weiter:

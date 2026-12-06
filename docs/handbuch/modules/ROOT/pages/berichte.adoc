@@ -15,8 +15,8 @@ image::web/10-berichte.png[Berichte]
 
 [cols="1,1"]
 |===
-a|image::ios/trip-reports.png[Berichte in der App,width=280]
-a|image::ios/report.png[Fahrzeugbericht,width=280]
+a|image::ios/trip-reports.jpg[Berichte in der App,width=280]
+a|image::ios/report.jpg[Fahrzeugbericht,width=280]
 |===
 
 == Steuerparameter
@@ -47,6 +47,6 @@ image::web/12-monatsabschluss-bestaetigen.png[Monatsabschluss bestätigen]
 
 [cols="1,1"]
 |===
-a|image::ios/month-close.png[Monatsabschluss in der App,width=280]
-a|image::ios/month-close-confirm.png[Bestätigen,width=280]
+a|image::ios/month-close.jpg[Monatsabschluss in der App,width=280]
+a|image::ios/month-close-confirm.jpg[Bestätigen,width=280]
 |===

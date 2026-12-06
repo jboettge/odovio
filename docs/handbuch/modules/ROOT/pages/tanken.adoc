@@ -17,9 +17,9 @@ App: Fahrzeug › *Tanken* oder Fahrzeug in der Liste nach rechts wischen.
 
 [cols="1,1,1"]
 |===
-a|image::ios/fuel-form.png[Tankvorgang,width=220]
-a|image::ios/fuel-scan.png[Quittung scannen,width=220]
-a|image::ios/fuel-attachments.png[Belege,width=220]
+a|image::ios/fuel-form.jpg[Tankvorgang,width=220]
+a|image::ios/fuel-scan.jpg[Quittung scannen,width=220]
+a|image::ios/fuel-attachments.jpg[Belege,width=220]
 |===
 
 == Übersicht und Belege
