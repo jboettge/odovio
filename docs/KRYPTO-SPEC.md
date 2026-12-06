@@ -123,8 +123,10 @@ sig  = Ed25519(author_sk, T("odovio-v1 rec-sig", tenant, type, id, version, dele
 
 ## 6. Schlüssel an den Server (Variante B)
 
-Server veröffentlicht `GET /api/v2/crypto/server-key` → `{ "kid": "srv-…", "pk": "b64", "not_after": "ISO-8601" }`
-(X25519; aktuell und vorheriger Schlüssel werden angenommen; Rotation täglich).
+Server veröffentlicht `GET /api/v2/crypto/server-key` →
+`{ "kid": "srv-YYYYMMDD", "pk": "b64", "not_after": "YYYY-MM-DDT00:00:00Z", "previous": { "kid": "…", "pk": "b64" } }`
+(X25519, täglich neu um 00:00 UTC; aktueller und vorheriger Schlüssel werden angenommen).
+Ableitung: `sk = HKDF(CRYPTO_SERVER_MASTER, info = T("odovio-v1 server-key", "YYYY-MM-DD"))`.
 
 Client sendet je Anfrage den Header `Odovio-Keys: {srv_kid}.{b64(hpke)}`:
 ```

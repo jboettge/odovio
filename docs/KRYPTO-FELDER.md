@@ -25,11 +25,13 @@ deren eigene Fahrt-Details verarbeiten kann (PDF, Berichte). Der `acct:`-Wrap bl
 
 ## 3. Zuordnung je Typ
 
+Typnamen wie im Sync-Protokoll (`server/app/sync.py`, `ENTITIES`); sie gehen in die Signatur ein.
+
 | Typ | `core` (Stufe `veh.{vehicle_id}`) | `detail` (Stufe) |
 |---|---|---|
 | `trip` | alle Felder ausser `detail` | Felder aus `TRIP_FOREIGN_MASKED`: `purpose`, `customer_id`, `customer_name`, `start_label`, `end_label`, `start_place_id`, `end_place_id`, `note`, `suggestion_*`, `track_hash`, `split_of`, `storno_reason`, `correction_reason`. Stufe: `priv` wenn privat (Kategorie `private` oder `private_mode`), sonst `read`; zusätzlich `shr.{vehicle_id}.{driver_sub}`, wenn der Fahrer Freigabe-Empfänger ist |
 | `vehicle` | alle Felder | – |
-| `odometer_reading`, `fuel_entry`, `maintenance`, `maintenance_item`, `maintenance_material`, `attachment` | alle Felder | – |
+| `odometer`, `fuel`, `maintenance`, `maintenance_item`, `maintenance_material`, `attachment` | alle Felder | – |
 | `trip_period` | alle Felder | – |
 | `material_article` | – | alle Felder; `read`, bei gesetztem `vehicle_id` zusätzlich `veh.{vehicle_id}` |
 | `customer`, `purpose_rule`, `tax_param` | – | alle Felder; `read` |
