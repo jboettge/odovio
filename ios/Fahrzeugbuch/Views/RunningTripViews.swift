@@ -13,11 +13,15 @@ struct RunningTripPage: View {
     let ending: Bool
     /// «Fahrt beenden»; Parameter: angezeigter Kilometerstand Beginn (nur Rückfall, falls der Entwurf keinen hat)
     let onEnd: (Int?) -> Void
+    /// Nur Anzeige (Screenshots): «Fahrt beenden» auch im Demo-Modus aktiv zeigen (`onEnd` tut dort nichts)
+    private let preview: Bool
 
-    init(vehicle: Vehicle, input: Binding<String>, ending: Bool, onEnd: @escaping (Int?) -> Void) {
+    init(vehicle: Vehicle, input: Binding<String>, ending: Bool, preview: Bool = false,
+         onEnd: @escaping (Int?) -> Void) {
         self.vehicle = vehicle
         self._input = input
         self.ending = ending
+        self.preview = preview
         self.onEnd = onEnd
     }
 
@@ -190,7 +194,7 @@ struct RunningTripPage: View {
             .controlSize(.large)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .tint(Color(red: 0.70, green: 0.11, blue: 0.10))
-            .disabled(ending || !check.isValid || AppMode.isDemo || !store.canWriteVehicle(vehicle.id))
+            .disabled(ending || !check.isValid || (AppMode.isDemo && !preview) || !store.canWriteVehicle(vehicle.id))
             .accessibilityHint(Text(hint))
             Text(footer)
                 .font(.footnote)

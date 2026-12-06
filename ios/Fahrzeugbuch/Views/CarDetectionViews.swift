@@ -266,6 +266,14 @@ struct DetectionLogView: View {
     @State private var log = DetectionLog.shared
     @State private var car = CarConnectionMonitor.shared
     @State private var confirmDelete = false
+    /// Nur Anzeige (Screenshots): Einträge vorgegeben statt des Protokolls auf diesem Gerät
+    private let preview: [DetectionLogEntry]?
+
+    init(preview: [DetectionLogEntry]? = nil) {
+        self.preview = preview
+    }
+
+    private var entries: [DetectionLogEntry] { preview ?? log.entries }
 
     var body: some View {
         List {
@@ -277,10 +285,10 @@ struct DetectionLogView: View {
                 }
             }
             Section {
-                if log.entries.isEmpty {
+                if entries.isEmpty {
                     Text("Noch keine Einträge.").foregroundStyle(.secondary)
                 }
-                ForEach(Array(log.entries.reversed())) { entry in
+                ForEach(Array(entries.reversed())) { entry in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.at.formatted(date: .abbreviated, time: .standard))
                             .font(.caption)
@@ -297,7 +305,7 @@ struct DetectionLogView: View {
                      + "die von iOS gemeldete Bewegungsart, Typ und Name der Audio-Ausgänge (z. B. dein Autoradio), "
                      + "Fahrzeugnamen und die Entscheide der Automatik – keine Koordinaten, Orte oder Adressen.")
             }
-            if !log.entries.isEmpty {
+            if !entries.isEmpty {
                 Section {
                     Button("Protokoll löschen", role: .destructive) { confirmDelete = true }
                 }
@@ -310,11 +318,11 @@ struct DetectionLogView: View {
                 ShareLink(item: exportText) {
                     Label("Teilen", systemImage: "square.and.arrow.up")
                 }
-                .disabled(log.entries.isEmpty)
+                .disabled(entries.isEmpty)
             }
         }
         .confirmationDialog("Erkennungsprotokoll löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { log.clear() }
+            Button("Löschen", role: .destructive) { if preview == nil { log.clear() } }
         }
         .onAppear { log.loadIfNeeded() }
     }

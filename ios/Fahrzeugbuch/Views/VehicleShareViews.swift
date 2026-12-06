@@ -49,6 +49,24 @@ struct VehicleShareView: View {
     @State private var error: String?
     @State private var inviteToRevoke: VehicleInviteInfo?
     @State private var shareToRevoke: VehicleShareInfo?
+    /// Nur Anzeige (Screenshots): Einladung, offene Einladungen und Freigaben vorgegeben, ohne Server
+    private let isPreview: Bool
+
+    init(vehicle: Vehicle, previewInvite: CreatedVehicleInvite? = nil, previewInvites: [VehicleInviteInfo]? = nil,
+         previewShares: [VehicleShareInfo]? = nil) {
+        self.vehicle = vehicle
+        isPreview = previewInvite != nil || previewInvites != nil || previewShares != nil
+        if let previewInvite {
+            _role = State(initialValue: previewInvite.role)
+            _created = State(initialValue: previewInvite)
+            _qrImage = State(initialValue: QRCodeRenderer.image(for: previewInvite.url))
+        }
+        if isPreview {
+            _invites = State(initialValue: previewInvites ?? [])
+            _shares = State(initialValue: previewShares ?? [])
+            _loaded = State(initialValue: true)
+        }
+    }
 
     private var slug: String { store.tenant.slug }
     private var copyTitle: String { copied ? "Link kopiert" : "Link kopieren" }
@@ -121,8 +139,8 @@ struct VehicleShareView: View {
         }
         .navigationTitle("Teilen")
         .navigationBarTitleDisplayMode(.inline)
-        .task { if !loaded { await reload() } }
-        .refreshable { await reload() }
+        .task { if !loaded && !isPreview { await reload() } }
+        .refreshable { if !isPreview { await reload() } }
         .confirmationDialog("Einladung widerrufen?", isPresented: Binding(
             get: { inviteToRevoke != nil }, set: { if !$0 { inviteToRevoke = nil } }),
                             titleVisibility: .visible, presenting: inviteToRevoke) { invite in
@@ -243,6 +261,7 @@ struct VehicleShareView: View {
     }
 
     private func create() async {
+        guard !isPreview else { return }
         creating = true
         defer { creating = false }
         do {
@@ -258,6 +277,7 @@ struct VehicleShareView: View {
     }
 
     private func revoke(_ invite: VehicleInviteInfo) async {
+        guard !isPreview else { return }
         do {
             try await settings.api.revokeVehicleInvite(tenant: slug, vehicleId: vehicle.id, inviteId: invite.id)
             if created?.id == invite.id {
@@ -271,6 +291,7 @@ struct VehicleShareView: View {
     }
 
     private func revoke(_ share: VehicleShareInfo) async {
+        guard !isPreview else { return }
         do {
             try await settings.api.revokeVehicleShare(tenant: slug, vehicleId: vehicle.id, shareId: share.id)
             await reload()
@@ -302,9 +323,13 @@ struct InviteFlowView: View {
     @State private var liveReady = false
     @State private var checkedCamera = false
     @State private var photoItem: PhotosPickerItem?
+    /// Nur Anzeige (Screenshots): Vorschau vorgegeben, ohne Server
+    private let isPreview: Bool
 
-    init(token: String?) {
+    init(token: String?, preview: InvitePreview? = nil) {
         _token = State(initialValue: token)
+        _preview = State(initialValue: preview)
+        isPreview = preview != nil
     }
 
     private var closeTitle: String { accepted == nil ? "Abbrechen" : "Fertig" }
@@ -542,6 +567,7 @@ struct InviteFlowView: View {
     }
 
     private func loadPreview() async {
+        guard !isPreview else { return }
         guard let token, !settings.isLocal, settings.isConfigured, settings.auth.isLoggedIn else { return }
         loading = true
         defer { loading = false }
@@ -555,7 +581,7 @@ struct InviteFlowView: View {
     }
 
     private func accept() async {
-        guard let token else { return }
+        guard let token, !isPreview else { return }
         accepting = true
         defer { accepting = false }
         do {
