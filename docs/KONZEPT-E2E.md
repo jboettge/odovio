@@ -65,12 +65,21 @@ Schlüssel, Signaturen, Einladungen und Wiederherstellung aus Variante A (Kap. 4
 | 3 | Signaturen, Mitgliederkette, Einladungen mit Geheimnis im `#`-Teil, Schlüsselstufen für Lesen/Freigaben | 3 Wochen |
 | 4 | Härtung 0.4 (TLS bis Pod, Logs, signierte Images), externes Review | 2–3 Wochen |
 
-### 0.7 Entscheide (Jakob)
+### 0.7 Entscheide (Jakob, 06.12.2026)
 
-1. Variante B als Standard für alle Kundenmandanten (empfohlen)? Variante A später als Option «Maximaler Schutz»?
-2. Entsperren per Passkey mit Wiederherstellungscode als Ersatz (empfohlen)?
-3. Confidential VM (SEV-SNP) als spätere Ausbaustufe prüfen: welche EPYC-Generation läuft im Proxmox-Host?
-4. Interne j-mb-Mandanten ebenfalls auf Variante B (geringer Zusatzaufwand, sobald B existiert)?
+1. **Variante B ist Standard** für alle Kundenmandanten. Variante A kommt später als Option «Maximaler Schutz».
+2. **Entsperren per Passkey (PRF)**, Wiederherstellungscode als Ersatz. Passkey-PRF ab iOS 18; unter iOS 17 Gerät koppeln oder Code.
+3. **Confidential VM entfällt**: EPYC 7302P (Rome, Zen 2) kann SEV/SEV-ES, aber kein SEV-SNP. SEV-ES ohne SNP bietet keine belastbare
+   Attestierung. Möglich später mit EPYC 7003 (Milan, gleicher Sockel SP3; BIOS-Unterstützung des Boards prüfen).
+4. **Interne j-mb-Mandanten ebenfalls auf Variante B**. Umstellung je Mandant durch einen Verwalter (Kap. 0.8).
+
+### 0.8 Umstellung bestehender Mandanten
+
+Ein Verwalter erzeugt in der App die Schlüssel und startet «Verschlüsseln». Der Server bekommt die Schlüssel mit dieser Anfrage,
+verschlüsselt alle Einträge und Belege in Stapeln und löscht den Klartext. Bis zum Abschluss ist der Mandant schreibgeschützt.
+Die bisherige Hash-Kette wird mit einem signierten Anker abgeschlossen; die neue Kette beginnt mit einem Verweis auf diesen Anker.
+
+Technische Festlegungen: [KRYPTO-SPEC.md](KRYPTO-SPEC.md).
 
 ## 1. Ziel und Bedrohungsmodell
 
