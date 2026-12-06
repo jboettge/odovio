@@ -98,7 +98,8 @@ npm run preview       # dist/ über den Mock (http://127.0.0.1:4319)
   Feldvalidierung, Fahrtenbuch-Logik, Sicherheits-Helfer, Idle-Timeout, Komponententest Fahrtentabelle; Skalierung:
   Parallelitätsgrenze/Zusammenlegen/Abbruch/Retry im API-Client, Store-Indizes/Paging/Abbruch, Worker-Auswertungen
   inkl. Fallback, virtuelles Scrollen mit ARIA, Seitenwahl, Entprellung, Diagramm-Verdichtung, Beleg-Cache,
-  Vorkomprimierung und Budget-Skript).
+  Vorkomprimierung und Budget-Skript; Krypto-Suite odovio-v1 gegen `docs/crypto/vectors-v1.json` inkl. aller
+  Negativfälle, je mit WebCrypto-Kurven und JS-Fallback).
 - `npm run e2e`: Playwright-Projekt `functional` gegen `mock/server.mjs --static dist` (Login mit PKCE, Deep-Links,
   Rollen, Monatsabschluss, Stammdaten-Sync inkl. verlorener Antwort, Mitglieder inkl. Übernehmen/Selbst-Herabstufung,
   Fahrzeugbuch-Wechsler per Tastatur, Reflow 390 px ohne horizontales Scrollen, 401-Refresh, 429, Downloads, Belege,
@@ -109,6 +110,15 @@ npm run preview       # dist/ über den Mock (http://127.0.0.1:4319)
 `npm run build` erzeugt `dist/` mit Basis `/` (keine Inline-Skripte/-Styles, kein `eval`, keine Source-Maps, Assets mit
 Hash unter `/assets/`) und danach mit `scripts/compress.mjs` die vorkomprimierten Varianten. Laufzeit-Konfiguration ausschliesslich über `GET /auth/config`. Build-Variable (optional):
 `VITE_IDLE_TIMEOUT_MIN` (Abmeldung nach Inaktivität, Standard 30).
+
+## Krypto-Suite odovio-v1 (`src/crypto/`)
+
+Umsetzung von `docs/KRYPTO-SPEC.md` mit gleicher API wie die Referenz `server/app/crypto_v1.py` (noch ohne UI).
+Nur über `loadCryptoV1()` (`src/crypto/index.ts`, dynamischer Import) laden, nie statisch: der Startpfad wächst nicht.
+AES-256-GCM, HKDF, SHA-256 über WebCrypto; X25519/Ed25519 über WebCrypto, sofern ein Known-Answer-Test (RFC 7748/8032)
+besteht, sonst JS-Fallback. HPKE (RFC 9180) mit `@hpke/core`. Chunks: `v1` + `vendor-crypto` (@hpke/core, ~13 KiB gzip
+zusammen) bei Bedarf, `vendor-crypto-js` (`@noble/curves`, `@hpke/dhkem-x25519`, ~25 KiB gzip) nur ohne
+WebCrypto-Kurven. Fehler immer `CryptoError` mit festen deutschen Meldungen ohne Schlüssel-/Klartext-Inhalte.
 
 ## Auslieferung durch den Server
 
