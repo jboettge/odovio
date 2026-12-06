@@ -1,9 +1,9 @@
 name: fahrzeugbuch-web
 on:
   push:
-    paths: ["web/**", ".github/workflows/fahrzeugbuch-web.yml"]
+    paths: ["web/**", "docs/crypto/**", ".github/workflows/fahrzeugbuch-web.yml"]
   pull_request:
-    paths: ["web/**", ".github/workflows/fahrzeugbuch-web.yml"]
+    paths: ["web/**", "docs/crypto/**", ".github/workflows/fahrzeugbuch-web.yml"]
 
 permissions:
   contents: read

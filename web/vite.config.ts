@@ -20,7 +20,13 @@ const CHUNK_GROUPS: { name: string; test: RegExp; priority: number }[] = [
   { name: 'vendor-vue', test: /[\\/]node_modules[\\/](@vue|vue)[\\/]/, priority: 60 },
   { name: 'vendor-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/, priority: 50 },
   { name: 'vendor-oidc', test: /[\\/]node_modules[\\/](oidc-client-ts|jwt-decode)[\\/]/, priority: 40 },
-  { name: 'vendor', test: /[\\/]node_modules[\\/]/, priority: 30 },
+  { name: 'vendor', test: /[\\/]node_modules[\\/](?!@hpke[\\/]|@noble[\\/])/, priority: 30 },
+  // Krypto (src/crypto, nur per dynamischem Import). Priorität unter `core` (25): @hpke/common lädt `crypto` dynamisch,
+  // der Preload-Helfer von Vite würde sonst als Abhängigkeit in `vendor-crypto` landen und diesen in den Startpfad
+  // ziehen. HPKE vor dem JS-Fallback, sonst zöge `vendor-crypto-js` das gemeinsame @hpke/common an sich und der
+  // Fallback (X25519/Ed25519 ohne WebCrypto) würde immer mitgeladen.
+  { name: 'vendor-crypto', test: /[\\/]node_modules[\\/]@hpke[\\/](core|common)[\\/]/, priority: 24 },
+  { name: 'vendor-crypto-js', test: /[\\/]node_modules[\\/](@noble[\\/](curves|hashes)|@hpke[\\/]dhkem-x25519)[\\/]/, priority: 23 },
   {
     name: 'lists',
     test: /[\\/]src[\\/](components[\\/](Pager|VPad)\.vue|use[\\/](pager|virtualRows|debounced|async)\.ts)/,
