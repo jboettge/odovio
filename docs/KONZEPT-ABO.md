@@ -1,6 +1,7 @@
 # Konzept: Abo (App Store / Stripe) mit Anlegen von Mandanten
 
 Stand 06.12.2026 – Entwurf, nichts umgesetzt. Entscheide offen (Kap. 11).
+Kundendaten Ende-zu-Ende verschlüsselt: [KONZEPT-E2E.md](KONZEPT-E2E.md) (ersetzt dort die serverseitige Verarbeitung).
 
 ## 1. Ziel
 
@@ -58,6 +59,10 @@ Grundsätze:
 - Webhooks bzw. Notifications sind die Wahrheit, Rückmeldungen aus App/Web beschleunigen nur. Täglicher Abgleich gegen Apple/Stripe.
 
 ## 5. Identität und Mitgliedschaft
+
+LDAP/UCS für Kunden (Abo legt Gruppen per UDM-REST-API an): verworfen – Kunden in der internen Domäne, Schreibrechte des
+Internet-Servers im Firmenverzeichnis, ungeprüfte Keycloak-Clients im Realm `j-mb` wären für Kunden offen.
+
 
 Heute kommen Mandanten und Rollen aus Keycloak-Gruppen (UCS, Realm `j-mb`). Für Selbstanmeldung von Kunden passt das nicht:
 fremde Personen gehören nicht ins UCS, und der LDAP-Gruppen-Mapper (`LDAP_ONLY`) erlaubt keine Gruppen aus der App.
