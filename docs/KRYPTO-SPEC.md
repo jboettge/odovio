@@ -68,6 +68,9 @@ Der Server speichert nur `blob`, `method`, `cred_id` und die öffentlichen Schl�
 | `read` | Details geschäftlicher Fahrten und Arbeitswege, Stammdaten, Tanken/Wartung-Details | alle Mitglieder |
 | `priv` | Details von Privatfahrten, private Orte | Mitglieder ab *Bearbeiten* |
 | `veh.{vehicle_id}` | Kerndaten aller Einträge des Fahrzeugs | Mitglieder, Freigabe-Empfänger des Fahrzeugs |
+| `shr.{vehicle_id}.{sub}` | Details der eigenen Fahrten eines Freigabe-Empfängers | diese Person, Mitglieder ab *Bearbeiten* |
+
+Zuordnung der Felder je Typ: [KRYPTO-FELDER.md](KRYPTO-FELDER.md).
 
 Entzug (Mitglied entfernt, Rolle gesenkt, Freigabe entzogen) → neue `gen` der betroffenen Stufe(n); neue Einträge nur noch damit.
 
