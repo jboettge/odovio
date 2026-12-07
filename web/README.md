@@ -83,6 +83,14 @@ Teststeuerung: `POST /__mock/reset`, `POST /__mock/config` (`{"members501":true}
 Mitglieds-IDs entsprechen wie beim Server der Keycloak-Benutzer-ID (`sub`). Umgebungsvariablen: `MOCK_TOKEN_TTL`, `MOCK_PAGE_MAX`, `MOCK_SEED`.
 `--seed large` (bzw. `npm run mock:large`) ersetzt «privat» durch einen Lasttest-Bestand (siehe Skalierung).
 
+Verschlüsselter Modus (`mock/crypto.mjs`, Variante B): `/api/v2/crypto/*` (Server-Schlüssel, Kontoschlüssel,
+Entsperr-Wege, Zuteilungen) und `/api/v2/e2e/tenants/{t}/…` (Stand, offene Zuteilungen, Umstellung, Archiv) mit
+derselben Krypto wie der Client (`src/crypto/v1.ts`, über einen Resolve-Hook mit Node-Type-Stripping geladen).
+Verschlüsselte Fahrzeugbücher speichern nur Umschläge; Lesen/Auswertungen entschlüsseln mit `Odovio-Keys` im Speicher
+(sonst 428), der Monatsabschluss liefert einen Vorschlag zum Signieren. Alle Fahrzeugbücher starten im Klartext; ein
+Verwalter stellt sie unter «Verwaltung → Verschlüsselung» um. Die Prüfung ist vereinfacht (Kopfkommentar der Datei);
+massgebend sind die Server-Tests.
+
 ## Build, Tests
 
 ```bash
@@ -99,13 +107,17 @@ npm run preview       # dist/ über den Mock (http://127.0.0.1:4319)
   Parallelitätsgrenze/Zusammenlegen/Abbruch/Retry im API-Client, Store-Indizes/Paging/Abbruch, Worker-Auswertungen
   inkl. Fallback, virtuelles Scrollen mit ARIA, Seitenwahl, Entprellung, Diagramm-Verdichtung, Beleg-Cache,
   Vorkomprimierung und Budget-Skript; Krypto-Suite odovio-v1 gegen `docs/crypto/vectors-v1.json` inkl. aller
-  Negativfälle, je mit WebCrypto-Kurven und JS-Fallback).
+  Negativfälle, je mit WebCrypto-Kurven und JS-Fallback; Umschläge je Typ/Stufe, Belegdateien, `encryptOps` mit
+  Versionen, Storno, Fahrer-/Abschlussregeln; `Odovio-Keys`-Header und 428 → Entsperren im API-Client;
+  Einladungs-Geheimnis aus `#k=`).
 - `npm run e2e`: Playwright-Projekt `functional` gegen `mock/server.mjs --static dist` (Login mit PKCE, Deep-Links,
   Rollen, Monatsabschluss, Stammdaten-Sync inkl. verlorener Antwort, Mitglieder inkl. Übernehmen/Selbst-Herabstufung,
   Fahrzeugbuch-Wechsler per Tastatur, Reflow 390 px ohne horizontales Scrollen, 401-Refresh, 429, Downloads, Belege,
-  vorkomprimierte Assets)
+  vorkomprimierte Assets, Verschlüsselung: Notfallblatt, Umstellung «muster-ag», verschlüsselter Tankvorgang mit
+  Beleg, signierter Monatsabschluss, Archiv, Entsperren mit Code, Passkey mit PRF über den virtuellen Authenticator)
   und Projekt `perf` gegen `--seed large` (`tests/e2e/large-data.perf.spec.ts`). Jeder Test schlägt fehl, wenn die
   Konsole einen CSP-Verstoss oder einen Seitenfehler meldet.
+  Lokal ohne die passende Chromium-Revision: `PW_CHROMIUM=/pfad/zu/chromium npm run e2e`.
 
 `npm run build` erzeugt `dist/` mit Basis `/` (keine Inline-Skripte/-Styles, kein `eval`, keine Source-Maps, Assets mit
 Hash unter `/assets/`) und danach mit `scripts/compress.mjs` die vorkomprimierten Varianten. Laufzeit-Konfiguration ausschliesslich über `GET /auth/config`. Build-Variable (optional):
@@ -113,12 +125,29 @@ Hash unter `/assets/`) und danach mit `scripts/compress.mjs` die vorkomprimierte
 
 ## Krypto-Suite odovio-v1 (`src/crypto/`)
 
-Umsetzung von `docs/KRYPTO-SPEC.md` mit gleicher API wie die Referenz `server/app/crypto_v1.py` (noch ohne UI).
+Umsetzung von `docs/KRYPTO-SPEC.md` mit gleicher API wie die Referenz `server/app/crypto_v1.py`.
 Nur über `loadCryptoV1()` (`src/crypto/index.ts`, dynamischer Import) laden, nie statisch: der Startpfad wächst nicht.
 AES-256-GCM, HKDF, SHA-256 über WebCrypto; X25519/Ed25519 über WebCrypto, sofern ein Known-Answer-Test (RFC 7748/8032)
 besteht, sonst JS-Fallback. HPKE (RFC 9180) mit `@hpke/core`. Chunks: `v1` + `vendor-crypto` (@hpke/core, ~13 KiB gzip
 zusammen) bei Bedarf, `vendor-crypto-js` (`@noble/curves`, `@hpke/dhkem-x25519`, ~25 KiB gzip) nur ohne
 WebCrypto-Kurven. Fehler immer `CryptoError` mit festen deutschen Meldungen ohne Schlüssel-/Klartext-Inhalte.
+
+Verschlüsselte Fahrzeugbücher (Variante B, `docs/KONZEPT-E2E.md` «Stand Phase 3 Web»), alles dynamisch geladen:
+
+| Datei | Aufgabe |
+|---|---|
+| `tresor.ts` | Zustand für die UI (gesperrt/entsperrt, Modus je Fahrzeugbuch, Dialog), Einrichten/Entsperren, `Odovio-Keys` (`exp` = jetzt + 240 s, ca. 3 min wiederverwendet), 428 → Entsperren, automatische Zuteilung durch Verwalter |
+| `session.ts` | Konto- und Stufenschlüssel nur im Speicher (Neuladen = gesperrt), Zuteilungen öffnen, Einladungs-Schlüssel |
+| `records.ts` | Teile/Stufen je Typ (KRYPTO-FELDER), Umschlag versiegeln/öffnen, Belegdateien |
+| `engine.ts` | `encryptOps`: einzige Stelle, die Sync-Ops in signierte Umschläge verwandelt (Version + 1, Op ohne Klartext) |
+| `migrate.ts` | Umstellung und Archiv (Stapel à 200, fortsetzbar, abbrechbar solange nichts umgestellt ist) |
+
+UI: `components/TresorDialog.vue` (Einrichten mit Notfallblatt + QR und Kontrolle zweier Gruppen, Passkey mit PRF,
+Entsperren), `components/TresorBanners.vue` (wartet auf Freigabe, Umstellung läuft), Konto → «Verschlüsselung»,
+`views/EncryptionView.vue` (Verwaltung → Verschlüsselung). Schreiben: `store/sealed.ts`, Monatsabschluss:
+`store/monthClose.ts`. Einladungen an verschlüsselte Fahrzeugbücher tragen das Schlüssel-Geheimnis im Fragment
+`#k=…` (nie an den Server; bis zum Annehmen nur im sessionStorage). Keine Schlüssel, Codes oder Klartexte in Konsole,
+Logs oder Analytics.
 
 ## Auslieferung durch den Server
 
@@ -144,8 +173,10 @@ Ausgelegt auf viele Jahre, viele Fahrzeuge und 100k+ Fahrten je Fahrzeugbuch, be
   Beleg-Cache), `lists` (virtuelles Scrollen, Seitenwahl). `index.html` lädt nur den Startpfad; Routen-Chunks erst bei
   Bedarf. Vue ohne Options-API (`__VUE_OPTIONS_API__: false`).
 - Budgets in `package.json` → `budgets` (KiB, gzip), geprüft mit `npm run size` (auch in CI): Startpfad-JS ≤ 72,
-  Pfad bis Übersicht ≤ 85, CSS ≤ 8, jeder Chunk ≤ 32, Worker ≤ 8. Stand: Startpfad 65.9 KiB gzip (59.3 KiB brotli),
-  bis Übersicht 77.7 KiB, CSS 5.6 KiB, grösster Chunk `vendor-vue` 24.9 KiB.
+  Pfad bis Übersicht ≤ 85, CSS ≤ 8, jeder Chunk ≤ 32, Worker ≤ 8. Stand: Startpfad 71.7 KiB gzip (64.4 KiB brotli),
+  bis Übersicht 84.2 KiB, CSS 6.4 KiB, grösster Chunk `vendor-vue` 25.7 KiB. Die Verschlüsselung (Tresor-Dialog,
+  Hinweise, Versiegeln, Umstellung, QR, Krypto-Suite) lädt nur bei Bedarf; im Startpfad liegen nur Tresor-Zustand und
+  Anfrage-Hooks.
 - Vorkomprimierung (Vertrag mit dem Server): `npm run build` erzeugt für jede Text-Datei in `dist/` ab 1 KiB
   (`.html .js .css .svg .json .txt …`) `<datei>.br` (Brotli Q11) und `<datei>.gz` (gzip 9). `npm run size` prüft
   Vollständigkeit und verlustfreie Dekomprimierung; der Mock liefert sie wie der Server mit `Content-Encoding`/`Vary`

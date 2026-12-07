@@ -49,6 +49,7 @@ export const routes: RouteRecordRaw[] = [
   },
   { path: '/verwaltung', redirect: { name: 'members' }, meta: { minRole: 'admin' } },
   { path: '/verwaltung/mitglieder', name: 'members', component: () => import('./views/MembersView.vue'), meta: { minRole: 'admin', title: 'Mitglieder' } },
+  { path: '/verwaltung/verschluesselung', name: 'encryption', component: () => import('./views/EncryptionView.vue'), meta: { minRole: 'admin', title: 'Verschlüsselung' } },
   { path: '/konto', name: 'account', component: () => import('./views/AccountView.vue'), meta: { title: 'Konto' } },
   { path: '/kein-zugriff', name: 'forbidden', component: () => import('./views/ForbiddenView.vue'), meta: { title: 'Kein Zugriff' } },
   { path: '/:pathMatch(.*)*', name: 'notfound', component: () => import('./views/NotFoundView.vue'), meta: { public: true, title: 'Nicht gefunden' } },

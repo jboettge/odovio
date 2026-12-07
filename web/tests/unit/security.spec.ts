@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { safeHref, userMessage } from '../../src/lib/security'
+import { safeHref, UserError, userMessage } from '../../src/lib/security'
 import { safeReturnTo } from '../../src/auth/oidc'
 import { watchIdle } from '../../src/auth/idle'
 import { ApiError } from '../../src/api/client'
@@ -26,6 +26,8 @@ describe('Sicherheit', () => {
   it('Fehlermeldungen ohne technische Details', () => {
     expect(userMessage(new ApiError(403, 'Verwaltung nur im Webfrontend'))).toBe('Verwaltung nur im Webfrontend')
     expect(userMessage(new TypeError("Cannot read properties of undefined (reading 'x')"))).toMatch(/^Unerwarteter Fehler/)
+    expect(userMessage(new UserError('Für dieses Fahrzeug fehlen dir noch Schlüssel.'))).toBe('Für dieses Fahrzeug fehlen dir noch Schlüssel.')
+    expect(userMessage(new Error('intern: kid t/read/1'))).toMatch(/^Unerwarteter Fehler/)
   })
 })
 

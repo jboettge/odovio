@@ -18,6 +18,8 @@ import { monthOf, byText, byCode } from '../lib/format'
 import { analytics, existingAnalytics } from '../lib/analyticsClient'
 import { slimCustomer, slimPeriod, slimPlace, slimTrip, type Delta } from '../lib/slim'
 import { CHANGE_KEYS, type Changes, type EntityMap, type EntityName, type Stats, type SyncOp, type OpResult, type Trip } from '../api/types'
+import { autoGrant, engine, ensureTenantKeys, isEncrypted, onUnlocked, tenantStatus, TresorLocked } from '../crypto/tresor'
+import { role, scoped } from './session'
 
 const ENTITIES = Object.keys(CHANGE_KEYS) as EntityName[]
 
@@ -261,6 +263,30 @@ export function reset(tenant: string | null): void {
   for (const fn of resetHooks) fn()
 }
 
+// ---------- Verschlüsseltes Fahrzeugbuch (docs/KONZEPT-E2E.md Kap. 0, src/crypto) ----------
+const hasEnv = (ch: Changes): boolean =>
+  ENTITIES.some((e) => ((ch[CHANGE_KEYS[e]] ?? []) as unknown[]).some((r) => typeof r === 'object' && r !== null && 'env' in r))
+
+/** Schlüssel bereitstellen (entsperren, Zuteilungen); ohne Zuteilung: Hinweis «wartet auf Freigabe». */
+async function keysFor(tenant: string): Promise<void> {
+  await ensureTenantKeys(tenant)
+  if (role.value === 'admin' && !scoped.value) void autoGrant(tenant)
+}
+
+/** Seite mit Umschlägen entschlüsseln (Klartext-Seiten unverändert). */
+async function decryptPage(tenant: string, ch: Changes): Promise<Changes> {
+  if (!hasEnv(ch)) return ch
+  if (!isEncrypted(tenant)) await tenantStatus(tenant, true).catch(() => null)
+  await keysFor(tenant)
+  return (await (await engine()).decryptChanges(tenant, ch)).changes
+}
+
+// nach dem Entsperren: gesperrt abgebrochenes Laden wiederholen
+onUnlocked(() => {
+  const t = dataState.tenant
+  if (t && isEncrypted(t) && !dataState.loading && !dataState.loaded) load(t).catch(() => undefined)
+})
+
 /** Lädt (erstmals voll, danach inkrementell ab Cursor) alle Änderungen des Fahrzeugbuchs. */
 export function load(tenant: string, opts: { force?: boolean } = {}): Promise<void> {
   if (dataState.tenant !== tenant) reset(tenant)
@@ -281,11 +307,15 @@ export function load(tenant: string, opts: { force?: boolean } = {}): Promise<vo
     let target = initial ? emptyStore() : store
     let since = initial ? 0 : dataState.cursor
     try {
+      // Modus (verschlüsselt?) vorab – Fehler hier sind nicht fatal: Umschläge in /changes erkennt decryptPage
+      const st = await tenantStatus(tenant).catch(() => null)
+      if (my.signal.aborted || dataState.tenant !== tenant) return
+      if (st?.mode === 'encrypted') await keysFor(tenant)
       do {
         again = false
         let next: Promise<Changes> | null = endpoints.changes(tenant, since, CHANGES_PAGE, my.signal)
         for (let page = 0; page < 10_000 && next; page++) {
-          const ch: Changes = await next
+          let ch: Changes = await next
           next = null
           if (my.signal.aborted || dataState.tenant !== tenant) return
           // nächste Seite schon anfordern, während diese verarbeitet wird (Cursor steht im Kopf der Antwort)
@@ -293,6 +323,8 @@ export function load(tenant: string, opts: { force?: boolean } = {}): Promise<vo
             next = endpoints.changes(tenant, ch.cursor, CHANGES_PAGE, my.signal)
             next.catch(() => undefined)
           }
+          ch = await decryptPage(tenant, ch)
+          if (my.signal.aborted || dataState.tenant !== tenant) return
           const res = applyChanges(ch, target)
           for (const e of res.changed) changed.add(e)
           const a = analytics()
@@ -315,7 +347,7 @@ export function load(tenant: string, opts: { force?: boolean } = {}): Promise<vo
       dataState.loadedAt = new Date()
     } catch (e) {
       if (my.signal.aborted || isAbort(e)) return
-      dataState.error = userMessage(e)
+      dataState.error = e instanceof TresorLocked ? 'Dieses Fahrzeugbuch ist verschlüsselt – zum Anzeigen bitte entsperren.' : userMessage(e)
       throw e
     } finally {
       if (ctrl === my) {
@@ -397,10 +429,12 @@ export interface SyncOutcome {
 }
 
 /** Ops senden, danach inkrementell neu laden. Abgelehnte Ops → SyncRejected (Meldung des Servers). */
-export async function sync(tenant: string, ops: SyncOp[]): Promise<SyncOutcome> {
-  const res = await endpoints.sync(tenant, ops)
+export async function sync(tenant: string, ops: SyncOp[], opts: { frozen?: ReadonlySet<string> } = {}): Promise<SyncOutcome> {
+  // verschlüsselt: signierte Umschläge (src/store/sealed.ts, nur dann geladen)
+  const res = isEncrypted(tenant) ? await (await import('./sealed')).syncSealed(tenant, ops, opts.frozen) : await endpoints.sync(tenant, ops)
   await load(tenant, { force: true }).catch(() => undefined)
   const rejected = res.results.filter((r) => r.status === 'rejected')
   if (rejected.length) throw new SyncRejected(rejected)
   return { results: res.results, conflicts: res.results.filter((r) => r.status === 'conflict').length }
 }
+

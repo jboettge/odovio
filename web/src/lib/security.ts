@@ -14,9 +14,18 @@ export function safeHref(v: unknown): string | null {
   }
 }
 
+/** Fehler mit bewusst für Nutzerinnen formulierter Meldung (keine Interna, keine Inhalte). */
+export class UserError extends Error {
+  override readonly name = 'UserError'
+}
+
+/** Feste, inhaltsfreie Meldungen: eigene (UserError), Krypto-Suite (CryptoError, Kap. 7), gesperrter Tresor. */
+const SAFE_NAMES = new Set(['UserError', 'CryptoError', 'TresorLocked'])
+
 /** Nutzerfreundliche Meldung: API-Fehler mit Server-Detail, alles andere generisch (kein Stacktrace). */
 export function userMessage(e: unknown): string {
   if (e instanceof ApiError) return e.message
+  if (e instanceof Error && SAFE_NAMES.has(e.name)) return e.message
   if (isAbort(e)) return 'Anfrage abgebrochen.'
   if (e instanceof Error && e.name === 'SyncRejected') return e.message
   return 'Unerwarteter Fehler – bitte Seite neu laden und erneut versuchen.'

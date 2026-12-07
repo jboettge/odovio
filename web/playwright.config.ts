@@ -13,6 +13,8 @@ const browser = {
   screenshot: 'off',
   video: 'off',
   acceptDownloads: true,
+  // lokal ohne passende Playwright-Browser: PW_CHROMIUM=/pfad/zu/chrome (sonst der von Playwright installierte)
+  launchOptions: process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {},
 } as const
 
 export default defineConfig({

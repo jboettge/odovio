@@ -30,7 +30,41 @@ export function readInviteToken(): string | null {
 export function clearInviteToken(): void {
   try {
     window.sessionStorage.removeItem(INVITE_KEY)
+    window.sessionStorage.removeItem(INVITE_SECRET_KEY)
   } catch {
     /* Speicher gesperrt */
+  }
+}
+
+// Geheimnis des Schlüsselpakets (verschlüsseltes Fahrzeugbuch): steht im Fragment des Links (#k=…, erreicht den
+// Server nie) und wird wie das Token nur über die Anmeldung im sessionStorage gerettet, nach dem Annehmen gelöscht.
+// Es öffnet nur das Schlüsselpaket dieser einen Einladung (einmal verwendbar, befristet).
+export const INVITE_SECRET_KEY = 'fzb.invite.k'
+
+export function isInviteSecret(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v)
+}
+
+/** Geheimnis aus dem Fragment (#k=…) lesen; ungültig → null. */
+export function secretFromHash(hash: string): string | null {
+  const v = new URLSearchParams(hash.replace(/^#/, '')).get('k')
+  return isInviteSecret(v) ? v : null
+}
+
+export function saveInviteSecret(secret: string): void {
+  if (!isInviteSecret(secret)) return
+  try {
+    window.sessionStorage.setItem(INVITE_SECRET_KEY, secret)
+  } catch {
+    /* Speicher gesperrt: Geheimnis bleibt nur im Speicher dieser Seite */
+  }
+}
+
+export function readInviteSecret(): string | null {
+  try {
+    const v = window.sessionStorage.getItem(INVITE_SECRET_KEY)
+    return isInviteSecret(v) ? v : null
+  } catch {
+    return null
   }
 }

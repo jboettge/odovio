@@ -124,6 +124,10 @@ export interface ClientOptions {
   defaultSignal?: () => AbortSignal | undefined
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   random?: () => number
+  /** Zusätzliche Header je Anfrage (verschlüsseltes Fahrzeugbuch: `Odovio-Keys`, src/crypto/tresor). */
+  decorate?: (url: string, method: string) => Promise<Record<string, string> | null>
+  /** Fehler beheben und einmal wiederholen (z. B. 428 → entsperren); true = erneut senden. Ausserhalb der Warteschlange. */
+  recover?: (error: ApiError, url: string, method: string) => Promise<boolean>
 }
 
 export const RETRY_STATUS: ReadonlySet<number> = new Set([502, 503, 504])
@@ -257,7 +261,8 @@ export class ApiClient {
   private refreshing: Promise<string | null> | null = null
   private readonly limiter: Limiter
   private readonly shared = new Map<string, Shared>()
-  private readonly opts: Required<Omit<ClientOptions, 'defaultSignal'>> & Pick<ClientOptions, 'defaultSignal'>
+  private readonly opts: Required<Omit<ClientOptions, 'defaultSignal' | 'decorate' | 'recover'>> &
+    Pick<ClientOptions, 'defaultSignal' | 'decorate' | 'recover'>
 
   constructor(
     private readonly tokens: TokenProvider,
@@ -291,8 +296,15 @@ export class ApiClient {
     return this.refreshing
   }
 
-  private async send(method: string, url: string, token: string | null, opts: RequestOptions, signal?: AbortSignal): Promise<Response> {
-    const headers: Record<string, string> = { Accept: opts.blob ? '*/*' : 'application/json' }
+  private async send(
+    method: string,
+    url: string,
+    token: string | null,
+    opts: RequestOptions,
+    signal?: AbortSignal,
+    extra?: Record<string, string> | null,
+  ): Promise<Response> {
+    const headers: Record<string, string> = { Accept: opts.blob ? '*/*' : 'application/json', ...extra }
     if (token) headers.Authorization = `Bearer ${token}`
     let body: string | Blob | undefined
     if (opts.upload) {
@@ -366,10 +378,18 @@ export class ApiClient {
 
   /** Mit Platz in der Warteschlange ausführen; GET bei 502/503/504 begrenzt wiederholen. */
   private async execute<T>(method: string, url: string, opts: RequestOptions, signal?: AbortSignal): Promise<T> {
+    let recovered = false
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.limiter.run(() => this.once<T>(method, url, opts, signal), signal)
       } catch (e) {
+        if (!recovered && e instanceof ApiError && this.opts.recover && !signal?.aborted) {
+          recovered = true
+          if (await this.opts.recover(e, url, method)) {
+            attempt--
+            continue
+          }
+        }
         if (!(method === 'GET' && e instanceof ApiError && RETRY_STATUS.has(e.status)) || attempt >= this.opts.retries || signal?.aborted) throw e
         if (e.retryAfter !== null && e.retryAfter > this.opts.maxRetryAfterS) throw e
         await this.opts.sleep(this.retryDelay(attempt, e.retryAfter), signal)
@@ -409,10 +429,11 @@ export class ApiClient {
 
   private async fetchChecked(method: string, url: string, opts: RequestOptions, signal?: AbortSignal): Promise<Response> {
     let token = await this.tokens.getToken()
-    let res = await this.send(method, url, token, opts, signal)
+    const extra = this.opts.decorate ? await this.opts.decorate(url, method) : null
+    let res = await this.send(method, url, token, opts, signal, extra)
     if (res.status === 401) {
       token = await this.refreshOnce()
-      if (token) res = await this.send(method, url, token, opts, signal)
+      if (token) res = await this.send(method, url, token, opts, signal, extra)
       if (res.status === 401) {
         this.tokens.onUnauthorized()
         throw new ApiError(401, errorMessage(401, null, null))

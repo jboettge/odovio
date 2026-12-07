@@ -105,3 +105,39 @@ describe('ApiClient', () => {
     expect(filenameFromDisposition('inline; filename="Beleg_receipt_1.jpg"')).toBe('Beleg_receipt_1.jpg')
   })
 })
+
+describe('ApiClient: Schlüssel-Header und Entsperren (verschlüsseltes Fahrzeugbuch)', () => {
+  it('decorate setzt Zusatz-Header je Anfrage', async () => {
+    const fetchMock = vi.fn(async () => res(200, {}))
+    const decorate = vi.fn(async (url: string) => (url.includes('/t/a/') ? { 'Odovio-Keys': 'x.y' } : null))
+    const c = new ApiClient(tokens(), '', fetchMock as unknown as typeof fetch, { decorate })
+    await c.get('/api/v1/t/a/changes')
+    await c.get('/api/me')
+    const h = (i: number) => (fetchMock.mock.calls[i] as unknown as [string, RequestInit])[1].headers as Record<string, string>
+    expect(h(0)['Odovio-Keys']).toBe('x.y')
+    expect(h(1)['Odovio-Keys']).toBeUndefined()
+    expect(decorate).toHaveBeenCalledWith('/api/v1/t/a/changes', 'GET')
+  })
+
+  it('428 → recover (entsperren) und genau einmal neu senden, mit neuem Header', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(res(428, { detail: 'Schlüssel nötig' })).mockResolvedValueOnce(res(200, { ok: 1 }))
+    let n = 0
+    const decorate = vi.fn(async () => ({ 'Odovio-Keys': `k${++n}` }))
+    const recover = vi.fn(async (e: ApiError) => e.status === 428)
+    const c = new ApiClient(tokens(), '', fetchMock as unknown as typeof fetch, { decorate, recover })
+    await expect(c.post('/api/v1/t/a/sync', { ops: [] })).resolves.toEqual({ ok: 1 })
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].headers as Record<string, string>)['Odovio-Keys']).toBe('k2')
+  })
+
+  it('recover nur einmal; abgelehnt → Fehler bleibt', async () => {
+    const fetchMock = vi.fn(async () => res(428, { detail: 'Schlüssel nötig' }))
+    const c1 = new ApiClient(tokens(), '', fetchMock as unknown as typeof fetch, { recover: vi.fn(async () => true) })
+    await expect(c1.get('/x')).rejects.toMatchObject({ status: 428 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const c2 = new ApiClient(tokens(), '', fetchMock as unknown as typeof fetch, { recover: vi.fn(async () => false) })
+    await expect(c2.get('/x')).rejects.toMatchObject({ status: 428 })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+})
+

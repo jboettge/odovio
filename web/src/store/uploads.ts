@@ -16,10 +16,25 @@ interface Pending {
 
 const pending = reactive(new Map<string, Pending>())
 
+// Verschlüsseltes Fahrzeugbuch: Klartext-Datei je neuem Beleg (bis die Op verschlüsselt ist) und das Chiffrat
+// für den Upload (src/crypto/engine.encryptOps). Nur im Speicher dieses Tabs.
+const files = new Map<string, PreparedReceipt>()
+const ciphers = new Map<string, Blob>()
+
+export async function receiptFile(id: string): Promise<Uint8Array | null> {
+  const r = files.get(id)
+  return r ? new Uint8Array(await r.blob.arrayBuffer()) : null
+}
+
+export function storeCipher(id: string, cipher: Uint8Array<ArrayBuffer>): void {
+  ciphers.set(id, new Blob([cipher], { type: 'application/octet-stream' }))
+}
+
 export const pendingUploads = computed(() => [...pending.values()])
 
 /** Metadaten-Op eines neuen Belegs (Tankvorgang oder Wartung). */
 export function attachmentOp(r: PreparedReceipt, parent: { fuel_id?: string; maintenance_id?: string }, vehicleId: string, kind: Attachment['kind'] = 'receipt'): SyncOp {
+  files.set(r.id, r)
   return upsertOp('attachment', r.id, {
     fuel_id: parent.fuel_id ?? null,
     maintenance_id: parent.maintenance_id ?? null,
@@ -37,8 +52,12 @@ async function uploadOne(p: Pending): Promise<boolean> {
   p.busy = true
   p.error = null
   try {
-    await endpoints.uploadAttachment(p.tenant, p.receipt.id, p.receipt.blob, p.receipt.mime)
+    const cipher = ciphers.get(p.receipt.id)
+    if (cipher) await endpoints.uploadAttachmentCipher(p.tenant, p.receipt.id, cipher)
+    else await endpoints.uploadAttachment(p.tenant, p.receipt.id, p.receipt.blob, p.receipt.mime)
     pending.delete(p.receipt.id)
+    files.delete(p.receipt.id)
+    ciphers.delete(p.receipt.id)
     return true
   } catch (e) {
     p.error = errorText(e)
@@ -67,9 +86,13 @@ export async function retryUpload(id: string): Promise<void> {
 
 export function discardUpload(id: string): void {
   pending.delete(id)
+  files.delete(id)
+  ciphers.delete(id)
 }
 
 /** nur für Tests */
 export function _resetUploads(): void {
   pending.clear()
+  files.clear()
+  ciphers.clear()
 }

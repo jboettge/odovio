@@ -12,6 +12,7 @@ import { ATTACHMENT_KIND_LABELS } from '../lib/labels'
 import { bytes, date } from '../lib/format'
 import { openBlob, saveBlob } from '../lib/download'
 import { blobCache } from '../lib/blobCache'
+import { engine } from '../crypto/tresor'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ tenant: string; attachment: Attachment }>()
@@ -42,7 +43,13 @@ async function load() {
   const my = (ctrl = new AbortController())
   loading.value = true
   try {
-    const res = await endpoints.attachmentBlob(props.tenant, props.attachment.id, my.signal)
+    let res = await endpoints.attachmentBlob(props.tenant, props.attachment.id, my.signal)
+    // verschlüsseltes Fahrzeugbuch: Chiffrat mit dem file_key aus dem (entschlüsselten) Eintrag öffnen
+    const fileKey = props.attachment.file_key
+    if (fileKey) {
+      const blob = await (await engine()).decryptAttachment(props.tenant, props.attachment.id, fileKey, res.blob, props.attachment.mime)
+      res = { blob, filename: res.filename, contentType: props.attachment.mime }
+    }
     const entry = blobCache.get(key) ?? blobCache.set(key, { result: res, url: props.attachment.mime === 'image/jpeg' ? URL.createObjectURL(res.blob) : null })
     result.value = entry.result
     url.value = entry.url

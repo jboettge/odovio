@@ -231,6 +231,39 @@ Beleg-Scan.
 - Offen: Umpacken (`rewrap`) der Archiv-wraps nach einer Schlüsselrotation (Endpunkt fehlt; bis dahin ältere
   Generationen aufbewahren); PDF-Berichte prüfen die Kette nur ohne Schlüssel.
 
+**Stand Phase 3 Web (Variante B im Web-Frontend, `web/src/crypto/`, Server `app/e2e_api.py`, Alembic 0010):**
+
+- **Tresor** (`crypto/tresor.ts`, `crypto/session.ts`): Kontoschlüssel (X25519/Ed25519) und Stufenschlüssel nur im
+  Speicher des Tabs (Neuladen = gesperrt). Einrichten: Wiederherstellungscode (11 Gruppen), Notfallblatt mit QR,
+  Kontrolle von zwei zufälligen Gruppen, danach optional Passkey mit PRF (`rp.id` = Hostname; ohne PRF: Hinweis, Code
+  bleibt). Entsperren mit Passkey oder Code. Konto → «Verschlüsselung»: Stand, einrichten, entsperren, Passkey
+  hinzufügen, sperren. Geräte koppeln folgt.
+- **Anfragen** (`api/client.ts` `decorate`/`recover`): an verschlüsselte Fahrzeugbücher `Odovio-Keys` mit den
+  gehaltenen Stufenschlüsseln, HPKE an den Server-Schlüssel, `exp` = jetzt + 240 s, ca. 3 min wiederverwendet.
+  428 → Entsperren-Dialog, danach genau einmal neu senden; 403 «nicht zugeteilt» → Hinweis «Wartet auf Freigabe».
+- **Schreiben** (`crypto/engine.ts` `encryptOps`, eine Stelle für alle Schreibwege über `store/sealed.ts`): Inhalt =
+  aktueller Stand + Änderung, Version = aktuelle + 1, Teile und Stufen nach KRYPTO-FELDER, signiert; Op ohne Klartext
+  (`data: {}`, nur `env`/`meta`). Fahrer/Fahrername werden beim Anlegen gesetzt und bleiben, eingefrorene Kundennamen
+  nur über den Monatsabschluss. Belege: Datei mit eigenem Schlüssel verschlüsselt, `file_key` im Umschlag, Chiffrat
+  per `PUT …/blob`. Versionskonflikt → neu laden, neu versiegeln, einmal wiederholen.
+- **Monatsabschluss** (`store/monthClose.ts`): Vorschlag des Servers → eingefrorene Fahrten als neue Versionen, dann
+  `trip_period` (Inhalt = `period`) signiert per Sync.
+- **Einladungen:** Verwalter versiegelt die Stufenschlüssel der Einladung (`inviteSeal`) mit einem Geheimnis, das nur
+  im Link-Fragment `#k=…` steht (nie zum Server); Server speichert das Schlüsselpaket (`PUT …/invites/{id}/key-blob`).
+  Der Eingeladene öffnet es nach dem Annehmen und übernimmt die Schlüssel in seinen Tresor. Ohne Paket bzw. ohne
+  Fragment: «Wartet auf Freigabe», bis ein Verwalter entsperrt – dessen App teilt offene Zuteilungen automatisch zu
+  (`GET …/pending-grants`, Hinweis «Schlüssel zugeteilt an …»).
+- **Verwaltung → Verschlüsselung** (`views/EncryptionView.vue`, nur Verwalter): Stand, Umstellung mit Fortschritt
+  (Stapel à 200, Belege einzeln, fortsetzbar nach Abbruch/Neuladen, «Umstellung abbrechen» solange nichts umgestellt
+  ist, Anhalten jederzeit), Mitglieder ohne Kontoschlüssel, Zuteilungen, Verlauf archivieren mit Fortschritt und
+  Hinweis auf die Bereinigung durch den Betrieb ([BETRIEB-ARCHIV.md](BETRIEB-ARCHIV.md)).
+- **Mock** (`web/mock/crypto.mjs`): verschlüsselter Modus mit derselben Krypto (`src/crypto/v1.ts`), vereinfachte
+  Prüfung (siehe Kopfkommentar); E2E-Test `web/tests/e2e/encryption.spec.ts` (einrichten, umstellen, Beleg, Abschluss,
+  Archiv, Entsperren mit Code, Passkey-PRF über den virtuellen Authenticator).
+- Offen: Signaturen beim Lesen prüft das Web nicht selbst (siehe 0.9, Code kommt vom Server); Rolle des Zuteilenden
+  wird im Client nicht geprüft; Umpacken älterer Revisionen nach einer Rotation; Geräte koppeln; Schlüssel werden je
+  Vorgang neu importiert (kein `CryptoKey`-Zwischenspeicher).
+
 ## 1. Ziel und Bedrohungsmodell
 
 Kundendaten (Fahrten, Orte, Tankvorgänge, Wartungen, Belege, Stammdaten) werden **auf dem Gerät** verschlüsselt.

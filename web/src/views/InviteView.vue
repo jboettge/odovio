@@ -2,6 +2,9 @@
 // Einladung zu einem geteilten Fahrzeug (QR-Code/Link …/einladung/<token>). Ohne Anmeldung erreichbar: das Token
 // wird sofort aus der Adresse entfernt und nur im sessionStorage über die Anmeldung gerettet (nicht im OIDC-State,
 // nicht im Verlauf, kein Referrer). Vorschau → «Annehmen» → Weiterleitung auf das Fahrzeug.
+// Verschlüsseltes Fahrzeugbuch: das Geheimnis aus dem Fragment (#k=…) öffnet das Schlüsselpaket der Einladung
+// (Fahrzeugschlüssel); vorher richtet die eingeladene Person ihre Verschlüsselung ein bzw. entsperrt. Bis ein
+// Verwalter die Schlüssel zuteilt, liest sie mit diesem Paket; der Server sieht das Geheimnis nie.
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
@@ -16,7 +19,8 @@ import type { InvitePreview } from '../api/types'
 import { displayName, loadMe, selectTenant } from '../store/session'
 import { reloadIfCurrent } from '../store/data'
 import { notify, errorText } from '../store/toasts'
-import { clearInviteToken, isInviteToken, readInviteToken, saveInviteToken } from '../lib/invite'
+import { clearInviteToken, isInviteToken, readInviteSecret, readInviteToken, saveInviteSecret, saveInviteToken, secretFromHash } from '../lib/invite'
+import { applyInviteKeys, requireUnlock } from '../crypto/tresor'
 import { ROLE_DESCRIPTIONS } from '../lib/roles'
 import { dateTime } from '../lib/format'
 
@@ -33,11 +37,15 @@ const INVALID = 'Diese Einladung ist ungültig, abgelaufen, bereits verwendet od
 // Token aus der Adresse übernehmen und die Adresse sofort ohne Token ersetzen
 let token: string | null = null
 let malformed = false
+/** Geheimnis des Schlüsselpakets (#k=…), nur im Speicher bzw. über die Anmeldung im sessionStorage */
+const secret = ref<string | null>(null)
 const fromUrl = route.params.token
 if (typeof fromUrl === 'string' && fromUrl) {
   if (isInviteToken(fromUrl)) {
     token = fromUrl
     saveInviteToken(fromUrl)
+    secret.value = secretFromHash(route.hash)
+    if (secret.value) saveInviteSecret(secret.value)
   } else {
     malformed = true
     clearInviteToken()
@@ -66,6 +74,7 @@ async function loadPreview(t: string) {
 
 onMounted(() => {
   token ??= readInviteToken()
+  secret.value ??= readInviteSecret()
   if (malformed) phase.value = 'invalid'
   else if (!token) phase.value = 'none'
   else if (!authState.user) phase.value = 'login'
@@ -88,14 +97,21 @@ async function accept() {
   busy.value = true
   error.value = null
   try {
+    const p = preview.value
     const res = await endpoints.acceptInvite(token)
     clearInviteToken()
     const slug = typeof res.tenant === 'string' ? res.tenant : res.tenant.slug
     await loadMe(true)
+    if (p.key_blob && p.id && secret.value) {
+      // verschlüsselt: Verschlüsselung einrichten/entsperren, dann Schlüsselpaket öffnen (nur im Speicher)
+      await requireUnlock('Das Fahrzeugbuch ist verschlüsselt. Richte deine Verschlüsselung ein bzw. entsperre sie, damit du das Fahrzeug sehen kannst.').catch(() => undefined)
+      await applyInviteKeys(slug, p.id, secret.value, p.key_blob).catch(() => notify('Schlüssel der Einladung konnten nicht geöffnet werden – ein Verwalter muss sie dir zuteilen.', 'info'))
+      secret.value = null
+    }
     // gleiches Fahrzeugbuch schon geladen (weiteres Fahrzeug geteilt): voll neu laden
     reloadIfCurrent(slug)
     selectTenant(slug)
-    notify(`${preview.value.vehicle.name} ist jetzt mit dir geteilt`)
+    notify(`${p.vehicle.name ?? 'Das Fahrzeug'} ist jetzt mit dir geteilt`)
     await router.replace(`/fahrzeuge/${encodeURIComponent(res.vehicle_id)}`)
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
@@ -158,7 +174,7 @@ function decline() {
         <p class="mt-2">Du wurdest eingeladen, ein Fahrzeug mitzubenutzen.</p>
         <dl class="dl invite-facts mt-2">
           <dt>Fahrzeug</dt>
-          <dd><strong>{{ preview.vehicle.name }}</strong> <span v-if="preview.vehicle.plate" class="plate">{{ preview.vehicle.plate }}</span></dd>
+          <dd><strong>{{ preview.vehicle.name ?? 'Verschlüsseltes Fahrzeug' }}</strong> <span v-if="preview.vehicle.plate" class="plate">{{ preview.vehicle.plate }}</span></dd>
           <dt>Fahrzeugbuch</dt>
           <dd>{{ preview.tenant.name || preview.tenant.slug }}</dd>
           <dt>Rolle</dt>
@@ -168,6 +184,10 @@ function decline() {
         </dl>
         <p class="muted small mt-2">Du siehst nur dieses Fahrzeug. Von Fahrten anderer Personen siehst du Fahrer, Zeit und Kilometer, deine eigenen Fahrten vollständig.</p>
         <p class="small">Angemeldet als <strong>{{ displayName }}</strong>.</p>
+        <AlertBox v-if="preview.key_blob && !secret" kind="warn" title="Schlüssel fehlt im Link" class="mt-2">
+          <p>Das Fahrzeugbuch ist verschlüsselt, aber der Link enthält keinen Schlüssel (Teil nach «#»). Öffne den vollständigen Link oder scanne den QR-Code. Nimmst du trotzdem an, wartest du, bis ein Verwalter dir die Schlüssel zuteilt.</p>
+        </AlertBox>
+        <p v-else-if="preview.key_blob" class="muted small">Das Fahrzeugbuch ist verschlüsselt. Beim Annehmen richtest du deine Verschlüsselung ein (oder entsperrst sie).</p>
 
         <template v-if="preview.already === 'member'">
           <AlertBox kind="info" title="Bereits Mitglied" class="mt-2">

@@ -8,6 +8,8 @@
 // Fahrzeug teilen (docs/FAHRZEUG-TEILEN.md): Einladungen/Freigaben, /api/invites/{token}, Fahrzeug-Scope für Nutzer
 // ohne Mitgliedschaft (Filter /changes, fremde Fahrten maskiert, Sync-Regeln, 403 für Mandantenbereiche).
 // Einladungslink: PUBLIC_URL (Env) bzw. Origin der Anfrage (der Server nimmt PUBLIC_URL, Default https://www.odovio.ch).
+// Verschlüsselung (Variante B, docs/KONZEPT-E2E.md): /api/v2/crypto, /api/v2/e2e (Umstellung, Archiv), Umschläge in
+// /changes und /sync, Odovio-Keys für Auswertungen – s. mock/crypto.mjs (Vereinfachungen dort dokumentiert).
 // --seed large: Lasttest-Bestand (Mandant «privat»: 3 Fahrzeuge × 30k Fahrten, 5k Tankvorgänge, > 90k Journal-Einträge).
 // --static: liefert vorkomprimierte Varianten (<datei>.br/.gz aus scripts/compress.mjs) bei passendem Accept-Encoding.
 import { createServer } from 'node:http'
@@ -16,6 +18,7 @@ import { access, readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildDemo, buildLarge, ENTITY_KEYS, USERS, isoDate, monthOf } from './data.mjs'
+import { KEYS_INVALID, KEYS_MISSING, applyEnvOp, cryptoApi, envOut, mode as cryptoMode, openRevision, plainView, requestKeys, resetCrypto } from './crypto.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const args = process.argv.slice(2)
@@ -48,6 +51,7 @@ function reset() {
   if (SEED !== 'large') tenants = build()
   cfg = { ...cfg, members501: false, rate429: null, dropResponseOnce: false, failUploadOnce: false }
   inviteFails.clear()
+  resetCrypto()
   for (const u of Object.values(USERS)) u.tenants = { ...ORIGINAL_TENANTS[u.username] }
 }
 const ORIGINAL_TENANTS = Object.fromEntries(Object.values(USERS).map((u) => [u.username, { ...u.tenants }]))
@@ -236,7 +240,7 @@ const tripKm = (t) => (t.km_start !== null && t.km_end !== null ? t.km_end - t.k
 const needsReview = (t) => !['confirmed', 'locked'].includes(t.status) || t.category === 'unknown'
 const sortTrips = (a) => a.map((x) => [Date.parse(x.start_at), x]).sort((x, y) => x[0] - y[0]).map((x) => x[1])
 const currentMonth = () => monthOf(new Date().toISOString())
-const closedPeriod = (t, vid, month) => t.list('trip_period').find((p) => p.vehicle_id === vid && p.month === month && !p.deleted && p.status === 'closed')
+const closedPeriod = (t, vid, month) => t.list('trip_period').find((p) => p.vehicle_id === vid && p.month === month && !p.deleted && (p.status === 'closed' || p.env))
 
 function vehicleData(t, vid) {
   const active = (e) => t.list(e).filter((r) => r.vehicle_id === vid && !r.deleted)
@@ -401,6 +405,7 @@ function pdf(lines) {
 const disposition = (name) => `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`
 
 function summary(t, rev, role) {
+  if (rev.data?.env) return `${ENTITY_LABEL[rev.entity] ?? rev.entity} (verschlüsselt)`
   const d = role === 'read' ? mask(rev.entity, rev.data) : rev.data
   const p = (id) => (id ? t.get('place', id)?.name : null)
   switch (rev.entity) {
@@ -429,6 +434,7 @@ function summary(t, rev, role) {
     default: return rev.entity
   }
 }
+const ENTITY_LABEL = { trip: 'Fahrt', fuel: 'Tankvorgang', odometer: 'Kilometerstand', maintenance: 'Wartung', maintenance_item: 'Checkliste', maintenance_material: 'Material', material_article: 'Materialstamm', vehicle: 'Fahrzeug', place: 'Ort', customer: 'Kunde', purpose_rule: 'Regel', tax_param: 'Steuerparameter', trip_period: 'Monatsabschluss', attachment: 'Beleg' }
 const vehicleOf = (t, rev) => {
   const d = rev.data
   if (d.vehicle_id) return d.vehicle_id
@@ -527,7 +533,7 @@ async function api(req, res, url) {
         .filter((x) => x.user_sub === user.sub)
         .map((x) => ({ x, v: t.get('vehicle', x.vehicle_id) }))
         .filter(({ v }) => v && !v.deleted)
-        .map(({ x, v }) => ({ tenant: t.slug, tenant_name: t.name, vehicle_id: v.id, vehicle_name: v.name, role: x.role })),
+        .map(({ x, v }) => ({ tenant: t.slug, tenant_name: t.name, vehicle_id: v.id, vehicle_name: v.env ? null : v.name, role: x.role })),
     )
     return json(res, 200, { sub: user.sub, name: user.name, display_name: user.name, tenants: Object.entries(user.tenants).sort().map(([slug, role]) => ({ slug, role })), shared_vehicles: shared })
   }
@@ -553,7 +559,7 @@ async function api(req, res, url) {
     const member = Boolean(user.tenants[t.slug])
     const mine = activeShares(t).find((x) => x.vehicle_id === v.id && x.user_sub === user.sub)
     if (parts.length === 3 && req.method === 'GET') {
-      return json(res, 200, { tenant: { slug: t.slug, name: t.name }, vehicle: { id: v.id, name: v.name, plate: v.plate }, role: inv.role, expires_at: inv.expires_at, already: member ? 'member' : mine ? 'shared' : null })
+      return json(res, 200, { id: inv.id, key_blob: inv.key_blob ?? null, tenant: { slug: t.slug, name: t.name }, vehicle: { id: v.id, name: v.env ? null : v.name, plate: v.env ? null : v.plate }, role: inv.role, expires_at: inv.expires_at, already: member ? 'member' : mine ? 'shared' : null })
     }
     if (parts.length === 4 && req.method === 'POST') {
       if (member) return fail(res, 409, 'Bereits Mitglied dieses Fahrzeugbuchs')
@@ -565,21 +571,38 @@ async function api(req, res, url) {
     }
     return fail(res, 405, 'Methode nicht erlaubt')
   }
+  /** Zugriff auf einen Mandanten (Mitglied oder Fahrzeug-Scope); Fehler → Antwort gesendet, null */
+  const tenantAccess = (slug) => {
+    const t = tenants[slug]
+    let role = user.tenants[slug]
+    // Fahrzeug-Scope: ohne Mitgliedschaft nur über aktive Freigaben (Rolle je Fahrzeug); Entzug wirkt sofort
+    const acc = { sub: user.sub, scope: null }
+    if (!role && t) {
+      const mine = activeShares(t).filter((x) => x.user_sub === user.sub)
+      if (mine.length) {
+        acc.scope = new Map(mine.map((x) => [x.vehicle_id, x.role]))
+        role = mine.some((x) => x.role === 'write') ? 'write' : 'read'
+      }
+    }
+    if (!role) return void fail(res, 403, `Kein Zugriff auf Mandant ${slug}`)
+    if (!t) return void fail(res, 404, 'Mandant nicht gefunden')
+    return { t, role, acc }
+  }
+  if (parts[1] === 'v2') return cryptoApi({ req, res, user, parts, q, json, fail, send, readBody, readRaw, access: tenantAccess })
   if (parts[1] !== 't' || !parts[2]) return fail(res, 404, 'Nicht gefunden')
   const slug = parts[2]
-  const t = tenants[slug]
-  let role = user.tenants[slug]
-  // Fahrzeug-Scope: ohne Mitgliedschaft nur über aktive Freigaben (Rolle je Fahrzeug); Entzug wirkt sofort
-  const acc = { sub: user.sub, scope: null }
-  if (!role && t) {
-    const mine = activeShares(t).filter((x) => x.user_sub === user.sub)
-    if (mine.length) {
-      acc.scope = new Map(mine.map((x) => [x.vehicle_id, x.role]))
-      role = mine.some((x) => x.role === 'write') ? 'write' : 'read'
-    }
+  const ta = tenantAccess(slug)
+  if (!ta) return
+  let t = ta.t
+  const { role, acc } = ta
+  const encrypted = cryptoMode(t) === 'encrypted'
+  /** Auswertung im verschlüsselten Fahrzeugbuch: Umschläge mit den Schlüsseln der Anfrage öffnen (sonst 428). */
+  const withKeys = async () => {
+    const keys = await requestKeys(req, t, user)
+    if (!keys) return void fail(res, 428, KEYS_MISSING)
+    if (keys === 'invalid') return void fail(res, 400, KEYS_INVALID)
+    return plainView(t, keys)
   }
-  if (!role) return fail(res, 403, `Kein Zugriff auf Mandant ${slug}`)
-  if (!t) return fail(res, 404, 'Mandant nicht gefunden')
   const rest = parts.slice(3)
   const route = rest.join('/')
   const write = role === 'write' || role === 'admin'
@@ -594,14 +617,21 @@ async function api(req, res, url) {
     const page = rows.slice(0, limit)
     const body = { cursor: hasMore ? page.at(-1)[0] : t.seq, has_more: hasMore, ...Object.fromEntries(Object.values(ENTITY_KEYS).map((k) => [k, []])) }
     // Fahrzeug-Scope: nur Zeilen der freigegebenen Fahrzeuge (Cursor bleibt die Mandanten-Seq, gefilterte Zeilen fehlen)
-    for (const [, entity, r] of page) if (!acc.scope || inScope(t, acc, entity, r)) body[ENTITY_KEYS[entity]].push(view(entity, r, role, acc))
+    for (const [, entity, r] of page) if (!acc.scope || inScope(t, acc, entity, r)) body[ENTITY_KEYS[entity]].push(r.env ? envOut(entity, r) : view(entity, r, role, acc))
     return json(res, 200, body)
   }
   if (route === 'sync' && req.method === 'POST') {
     if (!write) return fail(res, 403, 'Nur Lesezugriff auf diesen Mandanten')
     if (rateLimited('sync')) return
     const body = await readBody(req)
-    const results = (body.ops ?? []).map((op) => applyOp(t, user, tok.azp, op, acc))
+    const m = cryptoMode(t)
+    if (m === 'migrating') return fail(res, 423, 'Fahrzeugbuch wird gerade verschlüsselt – bis zum Abschluss schreibgeschützt')
+    const results = []
+    for (const op of body.ops ?? []) {
+      if (m === 'encrypted') results.push(await applyEnvOp(t, user, op, acc))
+      else if (op.env) results.push({ op_id: op.op_id, entity: op.entity, id: op.id, status: 'rejected', error: 'Fahrzeugbuch ist nicht verschlüsselt: Einträge im Klartext (data) senden, nicht als Umschlag' })
+      else results.push(applyOp(t, user, tok.azp, op, acc))
+    }
     if (cfg.dropResponseOnce) {
       // angewendet, aber die Antwort bricht nach den Headern ab: der Client sieht nur einen Netzwerkfehler.
       // (Ein Abbruch ganz ohne Antwort würde Chromium auf einer Keep-alive-Verbindung still wiederholen lassen.)
@@ -637,6 +667,16 @@ async function api(req, res, url) {
         t.invites.push(inv)
         return json(res, 201, { id: inv.id, token, url: `${PUBLIC_URL ?? originOf(req)}/einladung/${token}`, role: inv.role, expires_at: inv.expires_at, vehicle: { id: v.id, name: v.name, plate: v.plate } })
       }
+      if (rest[2] === 'invites' && rest[3] && rest[4] === 'key-blob' && req.method === 'PUT') {
+        // Schlüsselpaket der Einladung (verschlüsseltes Fahrzeugbuch), einmal setzbar
+        const inv = t.invites.find((i) => i.id === rest[3] && i.vehicle_id === v.id)
+        if (!inv || !inviteOpen(inv, now)) return fail(res, 409, 'Einladung nicht offen')
+        const body = await readBody(req)
+        if (!/^[A-Za-z0-9_-]{40,8192}$/.test(body.key_blob ?? '')) return fail(res, 422, 'key_blob ungültig')
+        if (inv.key_blob && inv.key_blob !== body.key_blob) return fail(res, 409, 'Schlüsselpaket bereits gesetzt')
+        inv.key_blob = body.key_blob
+        return send(res, 204, '')
+      }
       if (sub === 'invites' && req.method === 'GET') {
         return json(res, 200, t.invites.filter((i) => i.vehicle_id === v.id && inviteOpen(i, now)).map((i) => ({ id: i.id, role: i.role, created_at: i.created_at, expires_at: i.expires_at, created_by: i.created_by_name })))
       }
@@ -659,7 +699,15 @@ async function api(req, res, url) {
     }
     // Monatsabschluss und Steuer/Jahresbericht gehören dem Fahrzeugbuch, nicht dem Fahrzeug-Scope
     if (acc.scope && (sub === 'trips/check' || rest[2] === 'periods' || sub === 'year-report' || sub === 'year-report.pdf')) return notInScope()
-    if (sub === 'stats') return json(res, 200, stats(t, v))
+    let vv = v
+    if (encrypted) {
+      // ab hier Auswertungen: Inhalte nur mit den Schlüsseln der Anfrage
+      const view = await withKeys()
+      if (!view) return
+      t = view
+      vv = t.get('vehicle', v.id)
+    }
+    if (sub === 'stats') return json(res, 200, stats(t, vv))
     if (sub === 'trips/check') {
       const m = q.get('month') ?? ''
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) return fail(res, 422, 'Monat im Format YYYY-MM erwartet')
@@ -678,8 +726,13 @@ async function api(req, res, url) {
       const blocking = c.mismatches.filter((m) => m.blocking)
       if ((c.gaps.length || blocking.length) && !body.force) return fail(res, 409, { message: blocking.length ? 'Fahrten unvollständig (Zweck, km-Stand oder Endzeit)' : 'km-Lücken vorhanden', gaps: c.gaps, mismatches: blocking })
       if ((c.gaps.length || blocking.length) && (body.reason ?? '').trim().length < 10) return fail(res, 409, { message: 'Erzwungener Abschluss braucht eine Begründung (mind. 10 Zeichen)', gaps: c.gaps, mismatches: blocking })
-      for (const x of trips) t.record('trip', { ...x, status: 'locked' }, 'update', user.name)
       const sum = (cat) => trips.filter((x) => x.category === cat).reduce((a, x) => a + tripKm(x), 0)
+      if (encrypted) {
+        // verschlüsselt: nur Vorschlag – der Client signiert den Abschluss und schickt ihn per Sync (trips.close_proposal)
+        const period = { vehicle_id: v.id, month, status: 'closed', closed_by: user.name, closed_at: new Date().toISOString().slice(0, 19) + '+00:00', anchor_seq: null, km_start: trips[0]?.km_start ?? null, km_end: trips.at(-1)?.km_end ?? null, trips_count: trips.length, business_km: sum('business'), private_km: sum('private'), commute_km: sum('commute'), field_km: sum('field'), note: body.force ? body.reason : null, corrections: 0 }
+        return json(res, 200, { sign_required: true, period, freeze: [], locked_trips: trips.filter((x) => x.status !== 'locked').length, gaps: c.gaps, mismatches: blocking, forced: Boolean(body.force) })
+      }
+      for (const x of trips) t.record('trip', { ...x, status: 'locked' }, 'update', user.name)
       t.anchor()
       const period = t.record('trip_period', { id: randomUUID(), vehicle_id: v.id, month, status: 'closed', closed_by: user.name, closed_at: new Date().toISOString(), anchor_seq: t.seq, km_start: trips[0]?.km_start ?? null, km_end: trips.at(-1)?.km_end ?? null, trips_count: trips.length, business_km: sum('business'), private_km: sum('private'), commute_km: sum('commute'), field_km: sum('field'), note: body.force ? body.reason : null, corrections: 0 }, 'create', user.name)
       return json(res, 200, { period: out('trip_period', period, role), locked_trips: trips.length, gaps: c.gaps, mismatches: blocking, forced: Boolean(body.force), cursor: t.seq, anchor: t.anchors.at(-1) })
@@ -691,17 +744,17 @@ async function api(req, res, url) {
       if (sub === 'logbook.pdf' && !q.get('month') && (new Date(to) - new Date(from)) / 86400000 >= 366) return fail(res, 422, 'Zeitraum zu lang (max. 366 Tage)')
       const title = { 'report.pdf': 'Fahrzeugbuch', 'logbook.pdf': 'Fahrtenbuch', 'year-report.pdf': 'Jahresbericht' }[sub]
       const period = q.get('month') ?? q.get('year') ?? `${from}_${to}`
-      return send(res, 200, pdf([`${title} ${v.name} (${v.plate ?? ''})`, `Zeitraum: ${period}`, `Erstellt von ${user.name} (Mock)`, `Anker: Seq ${t.seq} ${t.head.slice(0, 16)}`]), { 'Content-Type': 'application/pdf', 'Content-Disposition': disposition(`${title}_${v.name}_${period}.pdf`) })
+      return send(res, 200, pdf([`${title} ${vv.name} (${v.plate ?? ''})`, `Zeitraum: ${period}`, `Erstellt von ${user.name} (Mock)`, `Anker: Seq ${t.seq} ${t.head.slice(0, 16)}`]), { 'Content-Type': 'application/pdf', 'Content-Disposition': disposition(`${title}_${vv.name}_${period}.pdf`) })
     }
     if (sub === 'trips.csv') {
       if ((new Date(to) - new Date(from)) / 86400000 >= 366) return fail(res, 422, 'Zeitraum zu lang (max. 366 Tage)')
       const rows = sortTrips(t.list('trip').filter((x) => x.vehicle_id === v.id && !x.deleted && x.start_at.slice(0, 10) >= from && x.start_at.slice(0, 10) <= to)).map((x) => view('trip', x, role, acc))
       const csv = ['Datum;Start;Ziel;Kategorie;Zweck;km Beginn;km Ende', ...rows.map((x) => [x.start_at, x.start_label ?? '', x.end_label ?? '', x.category, x.purpose ?? '', x.km_start, x.km_end].join(';'))].join('\n')
-      return send(res, 200, `\ufeff${csv}\n`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': disposition(`Fahrten_${v.name}_${from}_${to}.csv`) })
+      return send(res, 200, `\ufeff${csv}\n`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': disposition(`Fahrten_${vv.name}_${from}_${to}.csv`) })
     }
     if (sub === 'year-report') {
       if (rateLimited('report')) return
-      return json(res, 200, yearReport(t, v, Number(q.get('year') ?? new Date().getFullYear())))
+      return json(res, 200, yearReport(t, vv, Number(q.get('year') ?? new Date().getFullYear())))
     }
     return fail(res, 404, 'Nicht gefunden')
   }
@@ -719,6 +772,14 @@ async function api(req, res, url) {
       cfg.failUploadOnce = false
       return fail(res, 503, 'Speicher vorübergehend nicht verfügbar')
     }
+    if (a.env) {
+      // verschlüsselt: Chiffrat (n ‖ ct ‖ tag), Prüfsumme/Grösse aus den Metadaten der Op
+      if ((req.headers['content-type'] ?? '').split(';')[0].trim() !== 'application/octet-stream') return fail(res, 415, 'Verschlüsselt: application/octet-stream erwartet')
+      if (body.length !== a.blob_size || createHash('sha256').update(body).digest('hex') !== a.blob_sha256) return fail(res, 422, 'Grösse/Prüfsumme stimmt nicht')
+      if (t.blobs.has(a.id)) return json(res, 200, { stored: true, existing: true })
+      t.blobs.set(a.id, body)
+      return json(res, 201, { stored: true, existing: false })
+    }
     if ((req.headers['content-type'] ?? '').split(';')[0].trim() !== a.mime) return fail(res, 415, 'Content-Type entspricht nicht dem Beleg (mime)')
     const magic = { 'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff, 'application/pdf': (b) => b.subarray(0, 4).toString('latin1') === '%PDF', 'image/heic': (b) => b.subarray(4, 8).toString('latin1') === 'ftyp' }[a.mime]
     if (!magic?.(body)) return fail(res, 415, 'Dateiinhalt passt nicht zum Typ (Magic Bytes)')
@@ -735,6 +796,7 @@ async function api(req, res, url) {
     const file = t.blobs.get(a.id)
     if (!file) return fail(res, 404, 'Datei nicht vorhanden')
     const body = Buffer.isBuffer(file) ? file : await readFile(join(here, 'assets', file))
+    if (a.env) return send(res, 200, body, { 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" })
     return send(res, 200, body, { 'Content-Type': a.mime, 'Content-Disposition': `inline; filename="Beleg_${a.kind}_${a.id.slice(0, 8)}.${a.mime === 'application/pdf' ? 'pdf' : 'jpg'}"`, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" })
   }
   if (rest[0] === 'history' && rest[1] && rest[2]) {
@@ -743,6 +805,14 @@ async function api(req, res, url) {
     const obj = t.get(rest[1], rest[2])
     // Fahrzeug-Scope: nur Datensätze der freigegebenen Fahrzeuge, fremde Fahrten maskiert (alle Revisionen)
     if (acc.scope && (!obj || !inScope(t, acc, rest[1], obj))) return fail(res, 404, 'Nicht gefunden')
+    if (obj?.env || revs.some((r) => r.data?.env)) {
+      // verschlüsselt: Revisionen mit den Schlüsseln der Anfrage öffnen (ohne passenden Schlüssel: data leer)
+      const keys = await requestKeys(req, t, user)
+      if (!keys) return fail(res, 428, KEYS_MISSING)
+      const out = []
+      for (const { op_id: _o, ...r } of revs) out.push({ ...r, data: (await openRevision(t, r.entity, r.data, keys)) ?? {} })
+      return json(res, 200, out)
+    }
     const foreign = Boolean(acc.scope) && rest[1] === 'trip' && obj.driver_sub !== user.sub
     const force = role === 'read' && obj && isPrivate(rest[1], obj)
     return json(res, 200, revs.map(({ op_id: _o, ...r }) => {

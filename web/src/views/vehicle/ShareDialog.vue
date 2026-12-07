@@ -11,8 +11,11 @@ import RoleBadge from '../../components/RoleBadge.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import QrCode from '../../components/QrCode.vue'
 import { endpoints } from '../../api/endpoints'
+import { cryptoEndpoints } from '../../api/crypto'
+import { engine, ensureTenantKeys, isEncrypted } from '../../crypto/tresor'
 import type { Invite, InviteCreated, ShareRole, Vehicle, VehicleShare } from '../../api/types'
 import { notify, errorText } from '../../store/toasts'
+import { UserError } from '../../lib/security'
 import { ROLE_LABELS } from '../../lib/roles'
 import { date, dateTime } from '../../lib/format'
 
@@ -70,7 +73,17 @@ async function create() {
   creating.value = true
   createError.value = null
   try {
-    created.value = await endpoints.createInvite(props.tenant, props.vehicle.id, role.value, days.value)
+    const encrypted = isEncrypted(props.tenant)
+    if (encrypted) await ensureTenantKeys(props.tenant, 'Für die Einladung braucht es den Schlüssel des Fahrzeugs.')
+    const inv = await endpoints.createInvite(props.tenant, props.vehicle.id, role.value, days.value)
+    if (encrypted) {
+      // Schlüsselpaket (Fahrzeugschlüssel) mit Geheimnis im Link-Fragment: der Server sieht das Geheimnis nie
+      const sealed = await (await engine()).sealInvite(props.tenant, props.vehicle.id, inv.id)
+      if (!sealed) throw new UserError('Den Schlüssel dieses Fahrzeugs hast du nicht – ein anderer Verwalter muss einladen.')
+      await cryptoEndpoints.putInviteKeyBlob(props.tenant, props.vehicle.id, inv.id, sealed.blob)
+      inv.url = `${inv.url.split('#')[0]}#k=${sealed.secret}`
+    }
+    created.value = inv
     notify('Einladung erstellt')
     void loadLists()
   } catch (e) {

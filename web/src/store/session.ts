@@ -44,7 +44,10 @@ export const currentTenant = computed<TenantInfo | null>(() => tenants.value.fin
 
 /** Geteilte Fahrzeuge fremder Fahrzeugbücher (wo ich Mitglied bin, gilt die Mitgliedschaft). */
 export const sharedVehicles = computed<SharedVehicle[]>(() =>
-  (session.me?.shared_vehicles ?? []).filter((s) => (s.role === 'write' || s.role === 'read') && !tenants.value.some((t) => t.slug === s.tenant)),
+  (session.me?.shared_vehicles ?? [])
+    .filter((s) => (s.role === 'write' || s.role === 'read') && !tenants.value.some((t) => t.slug === s.tenant))
+    // verschlüsseltes Fahrzeugbuch: Name nur mit Schlüssel lesbar (der Server kennt ihn nicht)
+    .map((s) => (s.vehicle_name ? s : { ...s, vehicle_name: 'Geteiltes Fahrzeug' })),
 )
 
 /** Fahrzeug-Scope: geteilte Fahrzeuge des gewählten Fahrzeugbuchs (null = Mitgliedschaft oder keine Wahl). */

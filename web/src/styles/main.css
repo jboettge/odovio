@@ -1854,3 +1854,62 @@ dl.stack dd {
 .invite-facts dd {
   overflow-wrap: anywhere;
 }
+
+/* ---------- Verschlüsselung: Tresor, Notfallblatt ---------- */
+.recovery-sheet {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  background: var(--surface);
+}
+.recovery-sheet h3 {
+  margin: 0 0 4px;
+}
+.recovery-code {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
+  gap: 6px 10px;
+  counter-reset: grp;
+}
+.recovery-code li {
+  counter-increment: grp;
+  font-size: 1.1rem;
+  letter-spacing: 0.08em;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.recovery-code li::before {
+  content: counter(grp) '.';
+  font-size: 0.7rem;
+  color: var(--text-3);
+  margin-right: 4px;
+  letter-spacing: 0;
+}
+.progress {
+  width: 100%;
+  height: 10px;
+}
+@media print {
+  /* Notfallblatt: nur das Blatt drucken (der Dialog liegt in der obersten Ebene) */
+  body:has(.recovery-sheet) * {
+    visibility: hidden;
+  }
+  body:has(.recovery-sheet) .recovery-sheet,
+  body:has(.recovery-sheet) .recovery-sheet * {
+    visibility: visible;
+  }
+  body:has(.recovery-sheet) .recovery-sheet {
+    position: fixed;
+    inset: 0;
+    border: none;
+    background: #fff;
+    color: #000;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

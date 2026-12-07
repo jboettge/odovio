@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SourceLink from './components/SourceLink.vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './components/Icon.vue'
@@ -7,6 +7,7 @@ import BrandMark from './components/BrandMark.vue'
 import RoleBadge from './components/RoleBadge.vue'
 import Toasts from './components/Toasts.vue'
 import AlertBox from './components/AlertBox.vue'
+import { isEncrypted, lockTresor, requireUnlock, setIdentity, tresor } from './crypto/tresor'
 import { authState, logout } from './auth/oidc'
 import { watchIdle, type IdleWatch } from './auth/idle'
 import { currentTenant, displayName, role, scoped, scopeVehicles, selectTenant, session, sharedVehicles, tenants } from './store/session'
@@ -25,7 +26,10 @@ const mainNav: NavItem[] = [
   { to: '/integritaet', label: 'Integrität', icon: 'shield', minRole: 'read' },
   { to: '/stammdaten', label: 'Stammdaten', icon: 'database', minRole: 'read' },
 ]
-const adminNav: NavItem[] = [{ to: '/verwaltung/mitglieder', label: 'Mitglieder', icon: 'users', minRole: 'admin' }]
+const adminNav: NavItem[] = [
+  { to: '/verwaltung/mitglieder', label: 'Mitglieder', icon: 'users', minRole: 'admin' },
+  { to: '/verwaltung/verschluesselung', label: 'Verschlüsselung', icon: 'lock', minRole: 'admin' },
+]
 
 // Fahrzeug-Scope (nur geteilte Fahrzeuge): Mandantenbereiche ausgeblendet
 const nav = computed(() => visibleNav(scoped.value ? mainNav.slice(0, 1) : mainNav, role.value))
@@ -41,10 +45,27 @@ watch(
   { immediate: true },
 )
 
-/** Abmelden: laufende Ladevorgänge abbrechen und Fachdaten aus dem Speicher entfernen, dann Keycloak-Logout. */
+/** Abmelden: laufende Ladevorgänge abbrechen, Fachdaten und Schlüssel aus dem Speicher entfernen, dann Logout. */
 function signOut(reason?: 'idle') {
   reset(null)
+  void lockTresor('unknown')
   void logout(reason)
+}
+
+// Tresor gehört zur angemeldeten Person (anderer Benutzer → Schlüssel löschen)
+watch(
+  () => session.me?.sub ?? null,
+  (sub) => setIdentity(sub, session.me?.display_name || session.me?.name || ''),
+  { immediate: true },
+)
+// Dialog (samt QR-Bibliothek) erst laden, wenn er das erste Mal gebraucht wird – Startpfad bleibt klein
+const TresorDialog = defineAsyncComponent(() => import('./components/TresorDialog.vue'))
+const TresorBanners = defineAsyncComponent(() => import('./components/TresorBanners.vue'))
+const tresorUsed = ref(false)
+watch(() => tresor.dialog, (d) => (tresorUsed.value ||= d !== null))
+const encrypted = computed(() => isEncrypted(session.tenant))
+function unlockNow() {
+  requireUnlock().catch(() => undefined)
 }
 
 // Abmeldung nach Inaktivität
@@ -54,7 +75,10 @@ watch(
   (loggedIn) => {
     idle?.stop()
     idle = loggedIn ? watchIdle(() => signOut('idle')) : null
-    if (!loggedIn) reset(null)
+    if (!loggedIn) {
+      reset(null)
+      void lockTresor('unknown')
+    }
   },
   { immediate: true },
 )
@@ -177,6 +201,8 @@ function onNavKeydown(e: KeyboardEvent) {
         <span class="muted small">Fahrzeugbuch</span><strong>Geteilt: {{ scopeShare.vehicle_name }} ({{ scopeShare.tenant_name || scopeShare.tenant }})</strong>
       </div>
       <RoleBadge v-if="role" :role="role" />
+      <button v-if="encrypted && tresor.state !== 'unlocked'" type="button" class="btn btn-sm" @click="unlockNow"><Icon name="lock" size="sm" />Entsperren</button>
+      <span v-else-if="encrypted" class="badge badge-ok" title="Verschlüsseltes Fahrzeugbuch, Tresor entsperrt"><Icon name="shield" size="sm" />Verschlüsselt</span>
       <span class="topbar-spacer"></span>
       <RouterLink to="/konto" class="topbar-user"><Icon name="user" /><span class="topbar-user-name">{{ displayName }}</span></RouterLink>
       <button type="button" class="btn btn-sm" @click="signOut()"><Icon name="logout" size="sm" />Abmelden</button>
@@ -223,9 +249,11 @@ function onNavKeydown(e: KeyboardEvent) {
           <p>{{ dataState.error }}</p>
           <button type="button" class="btn btn-sm" @click="retry">Erneut versuchen</button>
         </AlertBox>
+        <TresorBanners v-if="tresor.notice || (session.tenant && tresor.modes[session.tenant] && tresor.modes[session.tenant]!.mode !== 'plain')" />
         <RouterView />
       </div>
     </main>
   </div>
+  <TresorDialog v-if="tresorUsed" />
   <Toasts />
 </template>

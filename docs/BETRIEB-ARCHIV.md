@@ -14,7 +14,7 @@ Die App-Rolle kann das nicht; es gibt keinen API-Weg.
 |---|---|
 | Freigabe des Inhabers liegt vor (Name, Datum, Referenz/Ticket) | schriftlich; Aufbewahrungspflicht geklärt (z. B. 10 Jahre Geschäftsbücher: das Archiv erfüllt sie nur, solange die Schlüssel verfügbar sind – Notfallblatt/Wiederherstellungscode beim Kunden) |
 | Mandant ist verschlüsselt (Umstellung abgeschlossen) | App/Web: Status «Verschlüsselt»; sonst verweigert das Werkzeug |
-| Ein Verwalter hat den Verlauf in der App verschlüsselt archiviert | `GET /api/v2/e2e/tenants/<mandant>/archive/status` (als Verwalter): `pending` = 0, `archived` = `candidates` |
+| Ein Verwalter hat den Verlauf in der App oder im Web verschlüsselt archiviert (Web: Verwaltung → Verschlüsselung → «Verlauf archivieren»; danach zeigt die Seite «Klartext bereinigen» mit Verweis auf dieses Dokument) | `GET /api/v2/e2e/tenants/<mandant>/archive/status` (als Verwalter): `pending` = 0, `archived` = `candidates`; im Web dieselben Zahlen auf der Seite Verschlüsselung |
 | Integritätsprüfung grün | `GET /api/t/<mandant>/audit/verify?full=1` (mit Schlüsseln: `verification_mode` «vollständig») |
 | **Sicherung unmittelbar vorher** | CloudNativePG: `kubectl cnpg backup <cluster>` bzw. `pg_dump` als Owner; Erfolg prüfen |
 | Signierschlüssel im Job | `ANCHOR_SIGNING_KEY` (neuer Anker nach der Bereinigung), ältere öffentliche Schlüssel in `ANCHOR_PUBLIC_KEYS` (Ankerprüfung) – wie in den API-Pods |

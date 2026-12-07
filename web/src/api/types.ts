@@ -16,7 +16,8 @@ export interface SharedVehicle {
   tenant: string
   tenant_name?: string | null
   vehicle_id: string
-  vehicle_name: string
+  /** null: verschlüsseltes Fahrzeugbuch (Name nur mit Schlüssel lesbar) */
+  vehicle_name: string | null
   role: ShareRole
 }
 
@@ -33,7 +34,8 @@ export interface Me {
 // ---------- Fahrzeug teilen ----------
 export interface VehicleRef {
   id: string
-  name: string
+  /** null: verschlüsseltes Fahrzeugbuch */
+  name: string | null
   plate: string | null
 }
 
@@ -65,6 +67,10 @@ export interface VehicleShare {
 }
 
 export interface InvitePreview {
+  /** Einladungs-ID (Kontext des Schlüsselpakets); ältere Server: fehlt */
+  id?: string
+  /** Schlüsselpaket (verschlüsseltes Fahrzeugbuch), öffnet nur das Geheimnis aus dem Link (#k=) */
+  key_blob?: string | null
   tenant: { slug: string; name?: string | null }
   vehicle: VehicleRef
   role: ShareRole
@@ -290,6 +296,8 @@ export interface Attachment extends EntityMeta {
   size: number
   taken_at: string | null
   note: string | null
+  /** verschlüsseltes Fahrzeugbuch: Schlüssel der Datei (aus dem entschlüsselten core, KRYPTO-FELDER Kap. 4) */
+  file_key?: string | null
 }
 
 export interface EntityMap {
@@ -429,6 +437,17 @@ export interface CloseResult {
   forced: boolean
   cursor: number
   anchor: { seq: number; head_hash: string; created_at: string; key_id: string } | null
+}
+
+/** Verschlüsseltes Fahrzeugbuch: Vorschlag zum Signieren statt Abschluss (server/app/trips.close_proposal). */
+export interface CloseProposal {
+  sign_required: true
+  period: Omit<TripPeriod, 'id' | 'version' | 'deleted' | 'created_by' | 'updated_by'> & Record<string, unknown>
+  freeze: ({ trip_id: string } & Record<string, unknown>)[]
+  locked_trips: number
+  gaps: TripGap[]
+  mismatches: TripMismatch[]
+  forced: boolean
 }
 
 export interface YearReportParam {

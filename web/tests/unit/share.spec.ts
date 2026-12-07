@@ -5,7 +5,7 @@ import { createApp, h, nextTick } from 'vue'
 import type { Me, Vehicle } from '../../src/api/types'
 import { gate } from '../../src/lib/roles'
 import { foreignTripLabel, isForeignTrip } from '../../src/lib/privacy'
-import { clearInviteToken, INVITE_KEY, isInviteToken, readInviteToken, saveInviteToken } from '../../src/lib/invite'
+import { clearInviteToken, INVITE_KEY, INVITE_SECRET_KEY, isInviteToken, readInviteSecret, readInviteToken, saveInviteSecret, saveInviteToken, secretFromHash } from '../../src/lib/invite'
 import { qrPath, qrSvg } from '../../src/lib/qr'
 import { routes } from '../../src/router'
 
@@ -127,6 +127,21 @@ describe('Einladungs-Token', () => {
     expect(readInviteToken()).toBeNull()
     window.sessionStorage.setItem(INVITE_KEY, 'manipuliert!')
     expect(readInviteToken()).toBeNull()
+  })
+
+  it('Schlüssel-Geheimnis nur aus dem Fragment #k=…, nur sessionStorage, mit dem Token gelöscht', () => {
+    expect(secretFromHash(`#k=${TOKEN}`)).toBe(TOKEN)
+    expect(secretFromHash(`#x=1&k=${TOKEN}`)).toBe(TOKEN)
+    expect(secretFromHash('#k=zu-kurz')).toBeNull()
+    expect(secretFromHash('')).toBeNull()
+    saveInviteSecret('../../etc')
+    expect(readInviteSecret()).toBeNull()
+    saveInviteSecret(TOKEN)
+    expect(window.sessionStorage.getItem(INVITE_SECRET_KEY)).toBe(TOKEN)
+    expect(window.localStorage.getItem(INVITE_SECRET_KEY)).toBeNull()
+    expect(readInviteSecret()).toBe(TOKEN)
+    clearInviteToken()
+    expect(readInviteSecret()).toBeNull()
   })
 })
 

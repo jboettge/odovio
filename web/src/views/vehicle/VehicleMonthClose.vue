@@ -10,6 +10,7 @@ import { endpoints } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import type { CloseConflictDetail, TripCheck, TripMismatch } from '../../api/types'
 import { byId, dataState, refresh, tick } from '../../store/data'
+import { signMonthClose } from '../../store/monthClose'
 import { notify, errorText } from '../../store/toasts'
 import { currentMonth, date, km, month as monthLabel, monthOf, num, previousMonth, time, weekdayDate, byCode } from '../../lib/format'
 import { STATUS_LABELS } from '../../lib/labels'
@@ -115,6 +116,8 @@ async function doClose() {
   conflict.value = null
   try {
     const res = await endpoints.closeMonth(tenant.value, vid.value, month.value, force.value, force.value ? reason.value.trim() : null)
+    // verschlüsselt: der Server schlägt nur vor – Abschluss hier signieren und per Sync speichern
+    if ('sign_required' in res) await signMonthClose(tenant.value, res)
     notify(`${monthLabel(month.value)} abgeschlossen – ${res.locked_trips} Fahrten gesperrt`)
     dlg.value = false
     await refresh()
