@@ -103,8 +103,7 @@ private final class PasskeyRequestRunner: NSObject, ASAuthorizationControllerDel
         request.allowedCredentials = allowed.map {
             ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
         }
-        request.prf = ASAuthorizationPublicKeyCredentialPRFAssertionInput(inputValues: Self.salt,
-                                                                           perCredentialInputValues: nil)
+        request.prf = ASAuthorizationPublicKeyCredentialPRFAssertionInput.inputValues(Self.salt)
         switch await perform(request) {
         case .assertion(let o): return o
         case .failure(let f): throw f
