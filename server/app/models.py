@@ -313,6 +313,33 @@ class Revision(Base):
     conflict: Mapped[bool] = mapped_column(Boolean, default=False)
     prev_hash: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64))
+    # Nur bei bereinigten Klartext-Revisionen (Alembic 0009, app.purge_archived_revisions): SHA-256 der exakten
+    # kanonischen Hash-Eingabe (app.audit.hash_payload) vor dem Ersetzen von `data` durch den Platzhalter.
+    # Nicht Teil der Hash-Kette; nur der DB-Owner setzt sie (die App-Rolle hat kein UPDATE auf revisions).
+    payload_sha256: Mapped[str | None] = mapped_column(String(64))
+
+
+class RevisionArchive(Base):
+    """Verschlüsseltes Archiv einer Klartext-Revision aus der Zeit vor der Umstellung (Alembic 0009,
+    app.e2e_archive, docs/KONZEPT-E2E.md 0.8, docs/KRYPTO-FELDER.md §7).
+
+    `env` = Archiv-Umschlag (Typ «rev:{entity}», id «{entity_id}@{seq}») OHNE wraps, signiert vom Verwalter; die
+    wraps stehen getrennt in `wraps` (umpackbar wie revision_wraps). `data_sha256` = SHA-256 von revisions.data
+    (Klartext), gegen den der Server den entschlüsselten Inhalt beim Hochladen geprüft hat – die Bereinigung
+    (app.purge_archived_revisions) ersetzt nur Revisionen, deren data noch genau diesen Hash hat."""
+
+    __tablename__ = "revision_archive"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entity: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[str] = mapped_column(String(36))
+    env: Mapped[str] = mapped_column(Text)                         # kanonisch, ohne wraps
+    wraps: Mapped[str] = mapped_column(Text)                       # JSON {Teil: [wrap, …]}
+    data_sha256: Mapped[str] = mapped_column(String(64))
+    archived_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[str | None] = mapped_column(String(32))     # letztes Umpacken (UTC ISO-8601)
 
 
 class RevisionWraps(Base):

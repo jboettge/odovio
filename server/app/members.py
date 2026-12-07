@@ -38,7 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import models, security
-from .audit import append_revision
+from .audit import SYSTEM_ACTOR_PREFIX, append_revision
 from .auth import ROLE_GROUP_SUFFIX, ROLE_RANK, User, higher_role, tenant_group_path
 from .geo import UPSTREAMS, UpstreamBusy, UpstreamError, env_float
 
@@ -316,7 +316,8 @@ def _display(u: dict) -> str | None:
 def last_activity(db: Session, tenant_id: int) -> dict[str, tuple[str | None, str]]:
     """actor_sub → (letzter actor_name, letzte Aktivität) aus dem Journal."""
     last = select(models.Revision.actor_sub, func.max(models.Revision.seq).label("seq")).where(
-        models.Revision.tenant_id == tenant_id).group_by(models.Revision.actor_sub).subquery()
+        models.Revision.tenant_id == tenant_id, models.Revision.actor_sub.not_like(f"{SYSTEM_ACTOR_PREFIX}%")) \
+        .group_by(models.Revision.actor_sub).subquery()
     q = select(models.Revision.actor_sub, models.Revision.actor_name, models.Revision.recorded_at).join(
         last, (models.Revision.tenant_id == tenant_id) & (models.Revision.seq == last.c.seq)).limit(MAX_MEMBERS)
     return {r.actor_sub: (r.actor_name, r.recorded_at) for r in db.execute(q)}

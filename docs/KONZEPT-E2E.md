@@ -93,27 +93,52 @@ Verweis darauf. So gibt es keinen Eintrag ohne Signatur, und der Server muss nie
 | Abschluss | `POST …/finish` | nur wenn alle Einträge und alle gespeicherten Dateien umgestellt sind (sonst 409 mit `pending`/`blobs_pending`): Journal (`gens`, Zähler), signierter Anker, Modus `encrypted` |
 | Abbruch | `POST …/abort` | nur solange nichts umgestellt ist → zurück auf `plain`; danach 409 (Umstellung abschliessen) |
 
-**Grenze: Klartext im Journal bleibt.** Die Umstellung verschlüsselt nur den aktuellen Stand. Die Revisionen aus der
-Klartext-Zeit (`revisions.data`) bleiben unverändert: sie sind per DB-Trigger unveränderlich, die App-Rolle hat kein
-DELETE, und sie sind Glieder der Hash-Kette (jede Änderung bräche die Kette und die signierten Anker). Ebenso bleiben
-Klartext-Daten in Datenbank-Sicherungen, im WAL/Archiv, in alten S3-Objektversionen (Bucket-Versionierung) und in nicht
-überschriebenen Dateisystem-Blöcken der ersetzten Belegdateien. Wer das ganz entfernen will, braucht ein **getrenntes
-Verfahren auf DB-Owner-Ebene** – hier nur als Vorschlag, nicht umgesetzt:
+**Klartext im Journal: verschlüsselt archivieren (Phase 2b-3, Entscheid Jakob «Verschlüsselt archivieren»).** Die
+Umstellung verschlüsselt nur den aktuellen Stand. Die Revisionen aus der Klartext-Zeit (`revisions.data`,
+`seq ≤ plain_head`) sind per DB-Trigger unveränderlich, die App-Rolle hat kein UPDATE/DELETE, und sie sind Glieder der
+Hash-Kette. Sie werden deshalb in zwei getrennten Schritten ersetzt – der Inhalt geht nie verloren, die Kette bleibt
+prüfbar und der Verlauf mit Schlüsseln lesbar:
 
-1. Voraussetzung: Mandant im Modus `encrypted`, Abschluss-Anker vorhanden; Export der Klartext-Kette (signierter
-   Anker + `GET /audit/anchors` + Revisionen bis `plain_head`) als PDF/JSON an den Kunden bzw. ins Archiv
-   (Aufbewahrungspflicht, z. B. 10 Jahre Geschäftsbücher – vorher klären, ob Löschen überhaupt zulässig ist).
-2. Wartungsfenster, App gestoppt; als Owner in **einer** Transaktion: Trigger `fzb_revisions_no_change` für diesen
-   Lauf deaktivieren, je Klartext-Revision des Mandanten (`seq ≤ plain_head.seq`, `entity` ≠ `tenant_crypto`) `data`
-   durch einen Platzhalter mit dem bisherigen Hash ersetzen (z. B. `{"purged": true, "sha256": <SHA-256 von data>}`)
-   und eine neue Spalte/Tabelle «Kette ab hier mit Platzhaltern» führen, Trigger wieder aktivieren.
-3. Prüfung anpassen: Für gelöschte Revisionen prüft `verify_chain` den gespeicherten Hash statt ihn neu zu berechnen
-   (die Kette bleibt über `prev_hash`/`hash` verbunden; die Belegkraft des Klartext-Zeitraums liegt danach beim Export
-   aus Schritt 1 und beim signierten Abschluss-Anker).
-4. Danach: S3-Altversionen der Belege löschen, Dateisystem-Ablage ggf. neu anlegen, Sicherungen nach ihrem
-   Aufbewahrungsplan auslaufen lassen; `VACUUM FULL` der Tabelle `revisions`.
-Bis dahin ist die Aussage «der Server speichert nur Chiffrat» für umgestellte Mandanten auf den aktuellen Stand und
-alle Einträge ab der Umstellung beschränkt.
+1. **App archiviert** (Verwalter, jederzeit nach Abschluss der Umstellung, `app/e2e_archive.py`) – Endpunkte unter
+   `/api/v2/e2e/tenants/{t}/archive`, nur Verwalter:
+
+   | Endpunkt | Wirkung |
+   |---|---|
+   | `GET …/status` | Modus, `plain_head`, `candidates`, `archived`, `pending`, `purged` (jeder Modus) |
+   | `GET …/export?cursor=&limit=` | nur `encrypted` (sonst 409): noch nicht archivierte Klartext-Revisionen der Fachobjekte (`seq ≤ plain_head`) mit `data`, `fields` (Feld → kanonischer JSON-Text) und `expect` (`type`, `id`, `version`, `deleted`, `vehicle`, `period`, `parts`, `levels`) |
+   | `POST …/batch` `{items:[{seq, env}]}` (≤ 200, alles oder nichts) | nur `encrypted`, mit `Odovio-Keys` (sonst 428): Archiv-Umschlag ([KRYPTO-SPEC.md](KRYPTO-SPEC.md) Kap. 9) prüfen – Signatur des Verwalters, Typ/Id/Version/Metadaten, **genau** die erwarteten Stufen, jeder Wrap öffnet denselben DEK (alle Schlüssel mitschicken), Teile ergeben zusammengesetzt **exakt** `revisions.data` (sonst 422). Speichern in `revision_archive` (Umschlag ohne wraps, wraps getrennt, SHA-256 des geprüften Klartexts). Gleicher Umschlag erneut → `unchanged`, anderer → 409 |
+
+   Revisionen der Mitglieder-/Freigabe-/Krypto-Journale (`membership`, `vehicle_share`, `tenant_crypto`) enthalten
+   keine Fachdaten und bleiben Klartext.
+2. **Betrieb bereinigt** (einmalig, DB-Owner, nur mit ausdrücklicher Freigabe des Inhabers) –
+   `python -m app.purge_archived_revisions --tenant <slug>` (Probelauf, Standard), nach Sicherung
+   `… --execute --approved-by "<Name, Datum, Referenz>"`. Betrieb: [BETRIEB-ARCHIV.md](BETRIEB-ARCHIV.md).
+   Verweigert (Exit 2, nichts geändert) bei Modus `plain`/`migrating`, fehlendem Archiv-Eintrag, ungültigem Archiv,
+   Klartext ≠ dem beim Hochladen geprüften, fehlerhafter Kette oder fehlerhaften Ankern, fehlendem/abgeschaltetem
+   Trigger, Verbindung ohne Owner-Recht. In **einer** Transaktion: `revisions` für Schreiber sperren (Leser laufen
+   weiter), nur den Trigger `fzb_revisions_no_change` abschalten (transaktionale DDL – für andere Sitzungen nie sichtbar
+   aus, Fehler → Rollback stellt ihn wieder her), `data` = `{"archive":true,"purged":true}`, `payload_sha256` = SHA-256
+   der bisherigen Hash-Eingabe (Alembic 0009), Trigger an und kontrollieren, Kette erneut prüfen, Journal
+   `tenant_crypto`/`archive` Aktion `purge` (Akteur `system:archive-purge`, Freigabe im Inhalt), signierter Anker,
+   Prüfstand entwertet (nächste Prüfung vollständig).
+3. **Prüfen** (`GET /api/t/{t}/audit/verify`, Antwort `purged`, `purged_verified`, `verification_mode`):
+   - **ohne Schlüssel – «ohne Schlüssel eingeschränkt»:** Platzhalter unverändert, `prev_hash`-Verkettung, gespeicherter
+     Hash wird übernommen (nicht neu berechnet), Archiv-Eintrag vorhanden, passend (Typ/Id/Version/Mandant) und gültig
+     signiert; signierte Anker über die Kettenköpfe. Belegt: kein Glied fehlt, wurde umgehängt oder nachträglich
+     ersetzt; das Archiv stammt von einem Verwalter. Nicht belegt: dass das Archiv den ursprünglichen Klartext enthält.
+   - **mit Schlüsseln (`Odovio-Keys`) – «vollständig»:** zusätzlich je bereinigter Revision das Archiv entschlüsseln,
+     Klartext zusammensetzen, SHA-256 = `data_sha256` = `payload_sha256` und Hash **neu berechnet** = gespeicherter Hash.
+     Belegt: der archivierte Inhalt ist genau der ursprünglich gehashte. Mit Schlüsseln prüft auch die inkrementelle
+     Prüfung alle bereinigten Revisionen bis zum Prüfstand nach.
+   - Verlauf, Bericht (Änderungen), Aktivität lesen bereinigte Revisionen aus dem Archiv (Stufen wie beim aktuellen
+     Stand; Stufe steht nicht zu → Felder maskiert; zugeteilt, aber nicht mitgeschickt → 428/403).
+4. **Danach (Betrieb):** Klartext bleibt noch in Datenbank-Sicherungen, im WAL/PITR-Archiv, in freien Datenbankseiten
+   (bis `VACUUM FULL revisions`, SQLite `VACUUM`), in alten S3-Objektversionen der ersetzten Belegdateien
+   (Bucket-Versionierung → Altversionen löschen) und in nicht überschriebenen Dateisystem-Blöcken. Sicherungen nach
+   ihrem Aufbewahrungsplan auslaufen lassen. **Vorher klären:** Aufbewahrungspflicht (z. B. 10 Jahre Geschäftsbücher) –
+   das Archiv erfüllt sie nur, solange die Schlüssel verfügbar sind (Notfallblatt, Wiederherstellungscode).
+
+Erst danach gilt «der Server speichert nur Chiffrat» auch für die Geschichte eines umgestellten Mandanten.
 
 ### 0.9 Architektur der Umsetzung
 
@@ -190,6 +215,21 @@ Beleg-Scan.
 - Offen: Schlüssel älterer Generationen nach einer Rotation (Einträge, die noch nicht umgepackt sind, brauchen sie –
   heute 403, wenn nicht zugeteilt); Gast-Fahrtenbuch löst Orte/Kunden des Mandanten nicht auf (Stufe `read` fehlt
   ihm, Anzeige «–» wie bei fremden Fahrten).
+
+**Stand Phase 2b-3 (verschlüsseltes Archiv der Klartext-Revisionen: `app/e2e_archive.py`, `app/archive_check.py`,
+`app/purge_archived_revisions.py`, Alembic 0009):** Ablauf in 0.8.
+
+- Tabelle `revision_archive` (`tenant_id`, `seq`) → Archiv-Umschlag ohne wraps (`env`), wraps getrennt (`wraps`),
+  `data_sha256` (SHA-256 des beim Hochladen geprüften Klartexts), `archived_by`, Zeitpunkte. App-Rolle: SELECT, INSERT,
+  UPDATE (wie alle Fachtabellen, kein DELETE); Schutz über die Signatur und den Hash in der Kette, nicht über Rechte.
+- Spalte `revisions.payload_sha256`: nur bei bereinigten Revisionen (Platzhalter `{"archive":true,"purged":true}`).
+  Format der Hash-Kette unverändert: `hash = sha256(prev_hash + "\n" + kanonisch(Hash-Felder))`; für bereinigte
+  Revisionen ist die Hash-Eingabe nur über das Archiv rekonstruierbar.
+- `app.audit.verify_chain(…, purged=Prüfer)`: bereinigte Revisionen → Platzhalter + `prev_hash` + Prüfer
+  (`archive_check.ArchiveVerifier`: ohne Schlüssel Archiv/Signatur, mit `Vault` zusätzlich Inhalt und Hash).
+- System-Akteure (`system:…`) erscheinen nicht in Mitgliederliste/Rollen-Journal.
+- Offen: Umpacken (`rewrap`) der Archiv-wraps nach einer Schlüsselrotation (Endpunkt fehlt; bis dahin ältere
+  Generationen aufbewahren); PDF-Berichte prüfen die Kette nur ohne Schlüssel.
 
 ## 1. Ziel und Bedrohungsmodell
 

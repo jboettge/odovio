@@ -153,3 +153,40 @@ Der Server prüft `exp`, `tenant` und `sub` (aus dem Token), hält die Schlüsse
 
 Jede fehlgeschlagene Prüfung (AEAD-Tag, Signatur, Prüfsumme, Länge, Kodierung) ist ein harter Fehler ohne Teilergebnis.
 Fehlermeldungen nennen nie Schlüssel- oder Klartext-Inhalte.
+
+## 9. Archiv-Umschlag (Klartext-Revisionen, Phase 2b-3)
+
+Eine Revision aus der Klartext-Zeit eines umgestellten Mandanten (`seq ≤ plain_head`, Fachobjekt) archiviert der
+Verwalter als Umschlag nach Kap. 5 – gleiche Kodierung, gleiche `T(…)`-Kontexte für `ct`, `wrap` und `sig`, nur mit
+eigenem Typ und eigener Id, damit ein Archiv-Umschlag nie als Eintrag (oder umgekehrt) gilt:
+
+| Feld | Wert |
+|---|---|
+| `type` | `"rev:" + Typ` der Revision (`rev:trip`, `rev:vehicle`, …; Typnamen wie Kap. 5) |
+| `id` | `"{entity_id}@{seq}"` (seq = Position in der Hash-Kette des Mandanten, dezimal) |
+| `version` | Version der Revision |
+| `deleted` | `true` genau dann, wenn `data.deleted === true` |
+| `vehicle` | Fahrzeug des **aktuellen** Umschlags des Eintrags (Sichtbarkeit folgt dem heutigen Objekt), sonst `null` |
+| `period` | `trip`: lokaler Monat (Server-Zeitzone `APP_TIMEZONE`, Standard Europe/Zurich) von `data.start_at`; `trip_period`: `data.month`; sonst `null` (der Export nennt den Wert) |
+| `author` | Verwalter, der hochlädt (Signatur mit seinem Kontoschlüssel) |
+| `parts` | wie der Typ (KRYPTO-FELDER.md Kap. 3): Fahrt `core` + `detail`, sonst ein Teil |
+
+**Inhalt eines Teils** (abweichend von KRYPTO-FELDER.md Kap. 6): JSON-Objekt *Feldname → JSON-Text des Werts*, genau
+wie ihn der Export liefert (`fields`), z. B. `{"km_end":"80.0","purpose":"\"Kunde\"","deleted":"false"}`. Der Server
+setzt daraus den gehashten Text zusammen – `"{" + join(",", canonical(name) + ":" + text) + "}"`, Namen nach
+Codepunkten sortiert – und verlangt **Byte-Gleichheit** mit `revisions.data`. So hängt nichts an der
+Zahlendarstellung des Clients (JS/Swift: `80.0` vs. `80`). Aufteilung: Fahrt `detail` = Felder aus
+`TRIP_FOREIGN_MASKED` (auch `storno_reason`/`correction_reason`), `core` = alle übrigen (auch `deleted`); jedes Feld in
+genau einem Teil.
+
+**Stufen** (exakt diese Menge, kein zusätzlicher Wrap; jeweils aktuelle Generation): `core` → `veh.{vehicle}`;
+`detail` → `priv`, wenn der historische **oder** der heutige Stand privat ist, sonst `read`; Fahrt zusätzlich
+`shr.{vehicle}.{Fahrer}`, wenn der Fahrer eine aktive Freigabe des Fahrzeugs hat; Artikel mit Fahrzeug zusätzlich
+`veh.{vehicle}`. Der Export liefert die erwartete Zuordnung je Revision (`expect`).
+
+**Server-Prüfung beim Hochladen:** Signatur (Kontoschlüssel von `author` = anfragender Verwalter), alle Felder wie
+`expect`, jeder Wrap öffnet mit den Schlüsseln aus `Odovio-Keys` denselben DEK (alle Stufen mitschicken), Teile
+entschlüsselbar, Aufteilung und zusammengesetzter Text exakt. Gespeichert wird der Umschlag ohne `wraps` (unveränderlich
+gemeint, durch die Signatur geschützt) und die `wraps` getrennt (umpackbar). Nach der Bereinigung gilt:
+`revisions.payload_sha256 = SHA-256(kanonische Hash-Eingabe mit dem Original-data)` und
+`hash = SHA-256(prev_hash ‖ "\n" ‖ Hash-Eingabe mit dem zusammengesetzten Text)` – nachrechenbar nur mit Schlüsseln.

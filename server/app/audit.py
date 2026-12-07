@@ -3,6 +3,11 @@
 hash_n = SHA256(hash_{n-1} + "\\n" + kanonisches JSON der Revisionsfelder)
 Jede Manipulation (Ändern, Löschen, Einfügen, Umordnen) bricht die Kette ab der
 betroffenen Revision. UPDATE/DELETE/TRUNCATE auf `revisions` sperrt ein DB-Trigger.
+
+Bereinigte Revisionen (verschlüsselte Mandanten, Klartext-Zeit vor der Umstellung; app.purge_archived_revisions):
+`data` = PURGED_DATA, `payload_sha256` = SHA-256 der bisherigen Hash-Eingabe (`hash_payload`). Die Formel bleibt
+unverändert; `verify_chain` prüft sie über einen Prüfer (`purged`, app.archive_check.ArchiveVerifier): ohne
+Schlüssel Verkettung + signiertes Archiv, mit Schlüsseln die wiederhergestellte Hash-Eingabe.
 """
 import datetime as dt
 import hashlib
@@ -26,9 +31,26 @@ def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
+# Akteur technischer Journal-Einträge des Betriebs (z. B. Bereinigung): kein Mitglied (Mitgliederliste und
+# Rollen-Rückfall ohne Keycloak ignorieren ihn)
+SYSTEM_ACTOR_PREFIX = "system:"
+
+# Platzhalter einer bereinigten Revision (Inhalt nur noch im verschlüsselten Archiv, revision_archive)
+PURGED = {"purged": True, "archive": True}
+PURGED_DATA = canonical(PURGED)
+
+
+def hash_payload(rev, data: str | None = None) -> str:
+    """Exakte Hash-Eingabe einer Revision (kanonisches JSON der gehashten Felder); `data` ersetzt revisions.data
+    (Wiederherstellung einer bereinigten Revision aus dem Archiv)."""
+    fields = {f: getattr(rev, f) for f in HASHED_FIELDS}
+    if data is not None:
+        fields["data"] = data
+    return canonical(fields)
+
+
 def compute_hash(prev_hash: str, rev: Revision) -> str:
-    payload = canonical({f: getattr(rev, f) for f in HASHED_FIELDS})
-    return hashlib.sha256(f"{prev_hash}\n{payload}".encode()).hexdigest()
+    return hashlib.sha256(f"{prev_hash}\n{hash_payload(rev)}".encode()).hexdigest()
 
 
 def append_revision(
@@ -69,13 +91,16 @@ def append_revision(
     return rev
 
 
-CHAIN_COLUMNS = tuple(getattr(Revision, f) for f in (*HASHED_FIELDS, "prev_hash", "hash"))
+CHAIN_COLUMNS = tuple(getattr(Revision, f) for f in (*HASHED_FIELDS, "prev_hash", "hash", "payload_sha256"))
 
 
-def verify_chain(db: Session, tenant: Tenant, start: tuple[int, str] | None = None) -> dict:
+def verify_chain(db: Session, tenant: Tenant, start: tuple[int, str] | None = None, purged=None) -> dict:
     """Hash-Kette prüfen – vollständig oder ab einem bereits bestätigten Stand `start` = (seq, hash).
-    Liest nur die gehashten Spalten, in Blöcken (kein vollständiges Laden als ORM-Objekte)."""
-    prev, expected_seq, count = GENESIS, 1, 0
+    Liest nur die gehashten Spalten, in Blöcken (kein vollständiges Laden als ORM-Objekte).
+    Bereinigte Revisionen (payload_sha256 gesetzt): Verkettung wie immer, dann `purged(rev, prev)` → Grund oder
+    None (ohne Prüfer: nur Verkettung); ihr gespeicherter Hash wird übernommen (ohne Inhalt nicht nachrechenbar).
+    `purged` im Ergebnis = Anzahl bereinigter Revisionen auf dem geprüften Abschnitt."""
+    prev, expected_seq, count, n_purged = GENESIS, 1, 0, 0
     if start is not None:
         count, prev = start
         expected_seq = count + 1
@@ -86,15 +111,23 @@ def verify_chain(db: Session, tenant: Tenant, start: tuple[int, str] | None = No
             reason, at = f"Lücke: Seq {expected_seq} fehlt", expected_seq
         elif rev.prev_hash != prev:
             reason = "Verkettung (prev_hash) gebrochen"
+        elif rev.payload_sha256 is not None:
+            n_purged += 1
+            if purged is not None:
+                reason = purged(rev, prev)
+            elif rev.data != PURGED_DATA:
+                reason = "Bereinigte Revision: Platzhalter verändert"
         elif compute_hash(prev, rev) != rev.hash:
             reason = "Inhalt verändert (Hash stimmt nicht)"
         if reason:
-            return {"ok": False, "count": count, "head_hash": prev, "broken_at": at, "reason": reason}
+            return {"ok": False, "count": count, "head_hash": prev, "broken_at": at, "reason": reason,
+                    "purged": n_purged}
         prev, expected_seq, count = rev.hash, expected_seq + 1, count + 1
     if count != tenant.seq or prev != tenant.head_hash:
         return {"ok": False, "count": count, "head_hash": prev, "broken_at": count + 1,
-                "reason": "Kettenende stimmt nicht mit Mandantenstand überein (Revisionen entfernt?)"}
-    return {"ok": True, "count": count, "head_hash": prev, "broken_at": None, "reason": None}
+                "reason": "Kettenende stimmt nicht mit Mandantenstand überein (Revisionen entfernt?)",
+                "purged": n_purged}
+    return {"ok": True, "count": count, "head_hash": prev, "broken_at": None, "reason": None, "purged": n_purged}
 
 
 def install_triggers(engine: Engine) -> None:
@@ -114,6 +147,11 @@ def install_triggers(engine: Engine) -> None:
         elif engine.dialect.name == "sqlite":
             for table in IMMUTABLE_TABLES:
                 for op in ("UPDATE", "DELETE"):
-                    conn.execute(text(f"""CREATE TRIGGER IF NOT EXISTS fzb_{table}_no_{op.lower()}
+                    conn.execute(text(sqlite_trigger_sql(table, op)))
+
+
+def sqlite_trigger_sql(table: str, op: str) -> str:
+    """SQLite-Trigger gegen UPDATE bzw. DELETE (auch für das Wiederherstellen nach der Bereinigung)."""
+    return f"""CREATE TRIGGER IF NOT EXISTS fzb_{table}_no_{op.lower()}
                         BEFORE {op} ON {table} BEGIN
-                        SELECT RAISE(ABORT, '{table} sind unveränderlich (revisionssicher)'); END"""))
+                        SELECT RAISE(ABORT, '{table} sind unveränderlich (revisionssicher)'); END"""

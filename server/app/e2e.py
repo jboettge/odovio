@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from . import crypto_v1 as cv
 from . import e2e_keys, members, models, security, shares
+from .audit import SYSTEM_ACTOR_PREFIX
 from .auth import TENANT_SLUG, can_write
 from .geo import UpstreamError
 
@@ -156,7 +157,8 @@ def journal_roles(db: Session, tenant_id: int) -> dict[str, str]:
     out: dict[str, str] = {}
     shared = set(db.scalars(select(models.VehicleShare.user_sub).where(models.VehicleShare.tenant_id == tenant_id)))
     for sub in db.scalars(select(models.Revision.actor_sub).where(models.Revision.tenant_id == tenant_id)
-                          .where(models.Revision.entity != "membership").distinct()):
+                          .where(models.Revision.entity != "membership",
+                                 models.Revision.actor_sub.not_like(f"{SYSTEM_ACTOR_PREFIX}%")).distinct()):
         if sub not in shared:
             out[sub] = "read"
     rows = db.execute(select(models.Revision.entity_id, models.Revision.action, models.Revision.data)

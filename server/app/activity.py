@@ -134,7 +134,7 @@ def _vehicle_share(r, d: dict) -> str:
 
 
 CRYPTO_LABEL = {"start": "Verschlüsselung gestartet", "finish": "Fahrzeugbuch verschlüsselt",
-                "abort": "Verschlüsselung abgebrochen"}
+                "abort": "Verschlüsselung abgebrochen", "purge": "Klartext-Journal verschlüsselt archiviert"}
 
 
 def summary(r, d: dict, lk: Lookup) -> str:

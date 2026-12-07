@@ -79,3 +79,26 @@ Typen ohne `core` haben nur den Teil `detail`.
   Elternverweisen/Monat, die aus den Metadaten kommen) müssen gesetzt sein, sonst gilt der Eintrag als ungültig (409).
 - Metadaten (Fahrzeug, Monat, Elternverweise) gelten immer aus Zeile/Umschlag, auch wenn sie zusätzlich im Inhalt
   stehen. Belege: `sha256`/`size` im Inhalt beschreiben die Klartextdatei, die Spalten das Chiffrat.
+
+## 7. Archiv der Klartext-Revisionen (Phase 2b-3, `server/app/e2e_archive.py`, Alembic 0009)
+
+Umschlag und Prüfung: [KRYPTO-SPEC.md](KRYPTO-SPEC.md) Kap. 9. Zuordnung:
+
+| Revision | Typ / Id | Teile und Stufen |
+|---|---|---|
+| `trip` | `rev:trip` / `{id}@{seq}` | `core` (`veh.{v}`): alle Felder ausser `detail`; `detail` (`priv` wenn damals oder heute privat, sonst `read`; + `shr.{v}.{Fahrer}` bei aktiver Freigabe): Felder aus `TRIP_FOREIGN_MASKED` |
+| `vehicle`, `odometer`, `fuel`, `maintenance`, `maintenance_item`, `maintenance_material`, `attachment`, `trip_period` | `rev:{Typ}` / `{id}@{seq}` | `core` (`veh.{v}`): alle Felder |
+| `material_article` | `rev:material_article` | `detail`: `read`, mit Fahrzeug + `veh.{v}` |
+| `customer`, `purpose_rule`, `tax_param` | `rev:{Typ}` | `detail`: `read` |
+| `place` | `rev:place` | `detail`: `priv` wenn damals oder heute privat, sonst `read` |
+| `membership`, `vehicle_share`, `tenant_crypto` | – | nicht archiviert (keine Fachdaten, bleiben Klartext) |
+
+- `v` = Fahrzeug des **aktuellen** Eintrags (Umschlag der Fachtabelle), nicht das historische `vehicle_id`: der Verlauf
+  eines Objekts ist für dieselben Personen sichtbar wie das Objekt heute.
+- Teil-Inhalt: Feldname → **JSON-Text** des Werts (nicht der Wert selbst, anders als Kap. 6), damit der Server den
+  gehashten Text byte-genau zusammensetzen kann.
+- Datenhaltung: `revision_archive (tenant_id, seq)` – `env` ohne `wraps`, `wraps` getrennt, `data_sha256`,
+  `archived_by`, `created_at`/`updated_at`. Bereinigte Revisionen: `revisions.data = {"archive":true,"purged":true}`,
+  `revisions.payload_sha256` = SHA-256 der ursprünglichen Hash-Eingabe.
+- Lesen (Verlauf/Bericht/Aktivität): bereinigte Revision → Archiv entschlüsseln (Stufen wie oben; fehlende, nicht
+  zustehende Stufe → Felder `null`, privater Ort → «Privater Ort»).

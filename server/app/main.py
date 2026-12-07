@@ -30,6 +30,7 @@ from . import (
     config,
     e2e,
     e2e_api,
+    e2e_archive,
     e2e_keys,
     e2e_migration,
     e2e_rewrap,
@@ -270,6 +271,7 @@ app.include_router(intel.router)
 app.include_router(e2e_api.router)
 app.include_router(e2e_rewrap.router)
 app.include_router(e2e_migration.router)
+app.include_router(e2e_archive.router)
 app.add_middleware(web.WebSecurityHeaders)
 app.add_middleware(security.SecurityMiddleware)
 app.add_middleware(metrics.MetricsMiddleware)
@@ -1121,14 +1123,18 @@ def _verify_busy_count(tenant_id: int, busy: bool) -> int:
 
 
 @app.get("/api/t/{tenant}/audit/verify", response_model=schemas.AuditResult)
-def audit_verify(access: TenantAccess, db: DB, full: Annotated[bool, Query()] = False):
+def audit_verify(request: Request, access: TenantAccess, db: DB, full: Annotated[bool, Query()] = False):
     """Integritätsprüfung in einem konsistenten Snapshot; inkrementell ab dem zuletzt bestätigten Stand,
-    `full=1` erzwingt die Vollprüfung (Kette + alle Belegdateien)."""
+    `full=1` erzwingt die Vollprüfung (Kette + alle Belegdateien). Verschlüsselt mit `Odovio-Keys`: bereinigte
+    Klartext-Revisionen zusätzlich mit den Schlüsseln aus dem Archiv nachgerechnet (`verification_mode`
+    «vollständig»; ohne Schlüssel «ohne Schlüssel eingeschränkt», app.archive_check)."""
     _deny_scope(access)
     _rate(access, "verify", "RATE_VERIFY", 10)
+    keys = e2e.request_keys(request)
+    vault = Vault(access, keys) if access.crypto_mode == e2e.ENCRYPTED and keys else None
     _release(db)
     try:
-        result = verify_tenant(access.tenant.id, full)
+        result = verify_tenant(access.tenant.id, full, vault=vault)
     except VerifyBusy:
         n = _verify_busy_count(access.tenant.id, True)
         security.event("verify_full_busy", status=409, reason=f"Vollprüfung läuft bereits ({n}× in Folge)",

@@ -588,6 +588,11 @@ class AuditResult(BaseModel):
     full_seq: int | None = None           # Stand (Revisionen) der letzten Vollprüfung
     full_at: str | None = None            # Zeitpunkt der letzten Vollprüfung (UTC ISO-8601)
     anchors_checked: int | None = None    # davon in dieser Prüfung verifizierte Anker
+    # Bereinigte Klartext-Revisionen (verschlüsselt archiviert, app.archive_check): Anzahl, davon in dieser Prüfung
+    # mit den Schlüsseln der Anfrage vollständig geprüft; «vollständig» bzw. «ohne Schlüssel eingeschränkt»
+    purged: int = 0
+    purged_verified: int = 0
+    verification_mode: str = "vollständig"
 
 
 class AnchorOut(BaseModel):

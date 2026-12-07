@@ -24,6 +24,10 @@ Fehlende Schlüssel je Teil (Regel, konsistent mit den heutigen Rollen und Freig
   lädt im Fahrzeug-Scope nur Einträge freigegebener Fahrzeuge.
 Prüfung fehlgeschlagen (Signatur, Umschlag passt nicht, Inhalt kein gültiges JSON/Typ) → 409 ohne Teilergebnis.
 Nie geloggt: Schlüssel, Klartext.
+
+Bereinigte Revisionen aus der Klartext-Zeit (Platzhalter in revisions.data, Phase 2b-3): Inhalt aus dem
+verschlüsselten Archiv (revision_archive, app.archive_check) – gleiche Schlüsselregeln je Teil; Ergebnis = die
+ursprünglichen Daten der Revision (unverändert wie vor der Bereinigung).
 """
 import datetime as dt
 import functools
@@ -33,8 +37,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import Boolean, Date, Float, Integer, String, Text, select
 from sqlalchemy.orm import Session
 
+from . import archive_check, e2e, models, privacy, security, vault_check
 from . import crypto_v1 as cv
-from . import e2e, models, privacy, security, vault_check
+from .audit import PURGED_DATA
 from .auth import can_write
 from .e2e_sync import META, is_envelope
 from .sync import ENTITIES, REVISION_META
@@ -251,20 +256,29 @@ class Vault:
         obj.vault_masked = masked
         return obj
 
-    def revision(self, db: Session, rev, wraps: str | None) -> dict:
+    def revision(self, db: Session, rev, wraps: str | None, archived=None) -> dict:
         """Daten einer Revision wie im Klartext-Journal (Schema-Felder + deleted, Begründungen nur wenn gesetzt).
-        Revisionen aus der Klartext-Zeit (vor der Umstellung) bleiben Klartext."""
+        Revisionen aus der Klartext-Zeit (vor der Umstellung) bleiben Klartext bzw. kommen nach der Bereinigung
+        aus dem verschlüsselten Archiv (`archived`: revision_archive-Zeile)."""
         hit = self.revs.get(rev.seq)
         if hit is not None:
             return hit
         try:
-            out = self._revision(db, rev, wraps)
+            out = self._revision(db, rev, wraps, archived)
         except Unverifiable as e:
             raise _conflict(rev.entity, rev.entity_id, str(e)) from None
         self.revs[rev.seq] = out
         return out
 
-    def _revision(self, db: Session, rev, wraps: str | None) -> dict:
+    def _revision(self, db: Session, rev, wraps: str | None, archived=None) -> dict:
+        if rev.data == PURGED_DATA and rev.entity in ENTITIES:
+            if archived is None:
+                raise Unverifiable("bereinigte Revision ohne Archiv-Eintrag")
+            try:
+                env = archive_check.load_entry_env(archived, with_wraps=True)
+            except (ValueError, TypeError, AttributeError):
+                raise Unverifiable("Archiv unlesbar") from None
+            return self.archive_parts(db, rev, env, strict=True, display=True)
         try:
             data = json.loads(rev.data)
             stored = json.loads(wraps) if wraps is not None else None
@@ -294,4 +308,59 @@ class Vault:
             seqs = missing[chunk:chunk + 500]
             wraps |= dict(db.execute(select(models.RevisionWraps.seq, models.RevisionWraps.wraps).where(
                 models.RevisionWraps.tenant_id == self.tenant_id, models.RevisionWraps.seq.in_(seqs))).all())
-        return [self.revision(db, r, wraps.get(r.seq)) for r in revs]
+        purged = [r.seq for r in revs if r.seq not in self.revs and r.data == PURGED_DATA]
+        archived = archive_check.entries(db, self.tenant_id, purged) if purged else {}
+        return [self.revision(db, r, wraps.get(r.seq), archived.get(r.seq)) for r in revs]
+
+    # ---------- Archiv bereinigter Revisionen (Phase 2b-3) ----------
+    def archive_parts(self, db: Session, rev, env: dict, *, strict: bool, display: bool = False):
+        """Archiv-Umschlag (mit wraps) einer Revision öffnen. Signatur und Zuordnung (Typ rev:{entity},
+        id {entity_id}@{seq}, Version) werden geprüft.
+        - Prüfung (display False): {Teil: {Feld: JSON-Text}}; fehlt ein Schlüssel, None (strict False) bzw. 428/403.
+        - Anzeige (display True): Felder wie das Original; Teile ohne zustehenden Schlüssel → Felder None
+          (wie Vault.open), zustehend aber fehlend → 428/403."""
+        if env.get("tenant") != self.slug or env.get("type") != archive_check.archive_type(rev.entity) \
+                or env.get("id") != archive_check.archive_id(rev.entity_id, rev.seq) \
+                or env.get("version") != rev.version:
+            raise Unverifiable("Archiv-Umschlag passt nicht zur Revision")
+        try:
+            cv.verify_record(env, self._author_pk(db, env.get("author")))
+        except (cv.CryptoError, KeyError, TypeError, ValueError):
+            raise Unverifiable("Archiv: Signatur ungültig") from None
+        parts: dict[str, dict] = {}
+        masked: list[str] = []
+        for name in sorted(env["parts"]):
+            part = env["parts"][name]
+            kids = [w.get("kid", "") for w in part.get("wraps", []) if isinstance(w, dict)]
+            kid = next((k for k in kids if k in self.keys), None)
+            if kid is None:
+                if not strict:
+                    return None
+                if display:
+                    self._missing(db, kids)
+                    masked.append(name)
+                    continue
+                raise keys_missing()
+            try:
+                content = json.loads(cv.open_part(env, name, level_keys={kid: self.keys[kid]}))
+            except (cv.CryptoError, ValueError, UnicodeDecodeError):
+                raise Unverifiable("Archiv: Entschlüsselung fehlgeschlagen") from None
+            if not isinstance(content, dict) or any(not isinstance(v, str) for v in content.values()):
+                raise Unverifiable("Archiv: Inhalt ungültig")
+            parts[name] = content
+        self.opened += 1
+        if not display:
+            return parts
+        try:
+            out = archive_check.decode(parts)
+        except ValueError:
+            raise Unverifiable("Archiv: Inhalt ungültig") from None
+        fields = part_fields(rev.entity)
+        for name in masked:
+            out.update({k: None for k in fields.get(name, ()) if k not in out and k not in REVISION_META})
+            kids = [w.get("kid", "") for w in env["parts"][name].get("wraps", []) if isinstance(w, dict)]
+            if rev.entity == "place" and any(k.split("/")[1:2] == ["priv"] for k in kids):
+                out.update(name=privacy.PRIVATE_PLACE_NAME, private=True)     # wie privacy.mask
+        if masked and "deleted" not in out:
+            out["deleted"] = env.get("deleted")                               # signiertes Metadatum
+        return out

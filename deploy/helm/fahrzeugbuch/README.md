@@ -91,6 +91,10 @@ neuer und nicht als kompatibel markiert (`schema_newer`); ein Valkey-Ausfall mac
 (200, `"degraded": true` – Rate-Limits dann lokal mit dem Budget-Anteil je Prozess, Sperren je Pod). Der Migrationslauf eines älteren Images
 ändert einen neueren Stand nie: kompatibel → Exit 0 ohne Änderung, sonst Abbruch.
 
+**Klartext-Journal bereinigen** (verschlüsselte Mandanten, nach Archivierung in der App): kein Hook, sondern ein
+einmaliger Job von Hand mit der Owner-Verbindung, erst Probelauf, dann Sicherung, dann `--execute` nur mit
+ausdrücklicher Freigabe des Inhabers – Ablauf und Job-Vorlage in [docs/BETRIEB-ARCHIV.md](../../../docs/BETRIEB-ARCHIV.md).
+
 ## Skalieren
 
 **Vertikal** (`values-single.yaml`): `webConcurrency: auto` → Worker = min(⌊2 × limits.cpu⌋, 16), bei jedem Start

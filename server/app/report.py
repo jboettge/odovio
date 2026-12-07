@@ -177,6 +177,9 @@ def integrity_section(db: Session, tenant: models.Tenant) -> tuple[list, dict, m
         Paragraph("Integrität", H2),
         _p(f"Geprüft: {scope} – {status}. Revisionen: {audit['count']}."),
         *([_p(note, SMALL)] if note else []),
+        *([_p(f"Davon {audit['purged']} Revisionen aus der Zeit vor der Verschlüsselung verschlüsselt archiviert "
+              f"(Prüfung: {audit.get('verification_mode', '')} – Verkettung, Platzhalter und signiertes Archiv; "
+              "Inhalt nur mit Schlüsseln nachrechenbar).", SMALL)] if audit.get("purged") else []),
         _p(f"Kettenkopf (SHA-256): {audit['head_hash']}"),
         _p(f"Signierter Anker: Seq {anchor.seq}, {anchor.created_at}, Schlüssel {anchor.key_id}, "
            f"Signatur {anchor.signature[:32]}…" if anchor else

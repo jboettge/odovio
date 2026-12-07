@@ -38,6 +38,17 @@ abgelöster (ev. kompromittierter) Schlüssel keine NEUEN Anker/Prüfstände meh
   <key>@2026-11-30T12:00:00+00:00   bis zu diesem Zeitpunkt (ISO-8601, ohne Zone = UTC)
   <key>@1234                        bis und mit Seq 1234 (Seq je Mandant – nur bei einem Mandanten sinnvoll)
 Ohne «@…» unbegrenzt (bisheriges Format). Massgebend ist created_at des Ankers bzw. verified_at des Prüfstands.
+
+Bereinigte Revisionen (Klartext-Zeit verschlüsselter Mandanten, verschlüsselt archiviert; app.archive_check):
+- ohne Schlüssel («ohne Schlüssel eingeschränkt»): Platzhalter, Verkettung prev_hash, Archiv-Eintrag passend und
+  vom Verwalter signiert, Anker. Nicht nachweisbar: dass der Archiv-Inhalt genau der gehashte Klartext ist (der
+  gespeicherte Hash wird übernommen; ein nachträglich neu berechneter Hash fiele erst über die Anker auf).
+- mit Schlüsseln (Anfrage mit Odovio-Keys, `vault`): zusätzlich Archiv entschlüsseln, Hash-Eingabe exakt
+  wiederherstellen und Kettenhash nachrechnen («vollständig», gleiche Stärke wie vor der Bereinigung). Bei einer
+  inkrementellen Prüfung liegen bereinigte Revisionen vor dem Prüfstand – mit Schlüsseln werden sie trotzdem alle
+  geprüft (Aufwand ≈ eine Entschlüsselung je bereinigter Revision).
+Ergebnis: `purged` (Anzahl bereinigter Revisionen), `purged_verified` (davon in dieser Prüfung mit Schlüsseln
+vollständig geprüft), `verification_mode` («vollständig» bzw. «ohne Schlüssel eingeschränkt»).
 """
 import base64
 import binascii
@@ -58,7 +69,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from . import e2e_sync, jobs, models, security
+from . import archive_check, e2e_sync, jobs, models, security
 from .attachments import persist_blob_checks, verify_blobs
 from .audit import canonical, verify_chain
 from .db import SessionLocal, snapshot_session
@@ -501,10 +512,11 @@ def verify_anchors(db: Session, tenant: models.Tenant, since: int | None = None)
     return result
 
 
-def verify_all(db: Session, tenant: models.Tenant, full: bool = False) -> dict:
+def verify_all(db: Session, tenant: models.Tenant, full: bool = False, vault=None) -> dict:
     """Alle Prüfungen in der Sitzung `db` (sollte ein Snapshot sein). Der Mandantenstand wird in
     derselben Sitzung frisch gelesen – ein veraltetes Tenant-Objekt des Aufrufers spielt keine Rolle.
-    Inkrementell ab dem bestätigten Prüfstand, sonst bzw. mit `full` vollständig (s. Modul-Docstring)."""
+    Inkrementell ab dem bestätigten Prüfstand, sonst bzw. mit `full` vollständig (s. Modul-Docstring).
+    `vault` (app.vault.Vault mit den Schlüsseln der Anfrage): bereinigte Revisionen vollständig prüfen."""
     tenant = db.get(models.Tenant, tenant.id, populate_existing=True)
     started = _utcnow()
     cp = None if full else load_checkpoint(db, tenant)
@@ -515,15 +527,21 @@ def verify_all(db: Session, tenant: models.Tenant, full: bool = False) -> dict:
         else:                 # läuft woanders – oder der Lock wird festgehalten: ab 2× Intervall kein «OK» mehr
             overdue = cp.full_overdue()
     counts: dict[str, int] = {}
+    archive = archive_check.ArchiveVerifier(db, tenant, vault)
+    archive_problems: list[str] = []
     if cp is None:
-        chain = verify_chain(db, tenant)
+        chain = verify_chain(db, tenant, purged=archive)
         state = verify_state(db, tenant, counts)
         anchors = verify_anchors(db, tenant)
     else:
-        chain = verify_chain(db, tenant, (cp.seq, cp.head_hash))
+        chain = verify_chain(db, tenant, (cp.seq, cp.head_hash), purged=archive)
         state, counts = verify_state_since(db, tenant, cp.seq, cp.counts)
         anchors = verify_anchors(db, tenant, since=cp.seq)
+        if vault is not None:      # bereinigte Revisionen vor dem Prüfstand: mit Schlüsseln trotzdem prüfen
+            archive_problems = archive.verify_all_purged(cp.seq)
+    purged = archive_check.purged_count(db, tenant.id)
     full_seq, full_at = (chain["count"], started) if cp is None else (cp.full_seq, cp.full_at)
+    state = state + archive_problems
     if chain["ok"] and not state and not anchors["anchor_problems"]:
         if cp is None or chain["count"] > cp.seq:
             _persist_checkpoint(tenant, Checkpoint(chain["count"], chain["head_hash"], counts, full_seq, full_at),
@@ -558,6 +576,9 @@ def verify_all(db: Session, tenant: models.Tenant, full: bool = False) -> dict:
         "incremental_from": cp.seq if cp else None,
         "full_seq": full_seq,
         "full_at": full_at,
+        "purged": purged,
+        "purged_verified": archive.full,
+        "verification_mode": archive_check.FULL if archive.full >= purged else archive_check.LIMITED,
     }
 
 
@@ -571,10 +592,10 @@ class VerifyBusy(Exception):
     """Vollprüfung dieses Mandanten läuft bereits (anderer Worker/Replika)."""
 
 
-def verify_tenant(tenant_id: int, full: bool = False) -> dict:
+def verify_tenant(tenant_id: int, full: bool = False, vault=None) -> dict:
     """Prüfung in einem eigenen, konsistenten Snapshot (ohne Zeilensperren). Vollprüfung je Mandant höchstens
-    einmal gleichzeitig (Advisory-Lock, PostgreSQL)."""
+    einmal gleichzeitig (Advisory-Lock, PostgreSQL). `vault`: s. verify_all."""
     with snapshot_session() as db:
         if full and not jobs.xact_lock(db, "verify_full", tenant_id, wait=False):
             raise VerifyBusy
-        return verify_all(db, db.get(models.Tenant, tenant_id), full)
+        return verify_all(db, db.get(models.Tenant, tenant_id), full, vault)
