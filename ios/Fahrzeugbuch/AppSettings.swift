@@ -203,9 +203,15 @@ final class AppSettings {
     var serverAPI: APIClient {
         let url = baseURL
         let auth = auth
-        return APIClient(baseURL: url) { force in
+        let base = APIClient(baseURL: url) { force in
             try await auth.validAccessToken(server: url, forceRefresh: force)
         }
+        // Verschlüsselte Fahrzeugbücher: Stufenschlüssel für Inhalte lesende Endpunkte (Odovio-Keys, ~3 min)
+        return base.with(keysHeader: { path in
+            guard E2EService.needsKeys(path: path) != nil else { return nil }
+            return await E2EService.shared.keysHeader(path: path, api: base,
+                                                      sub: UserDefaults.standard.string(forKey: "dataOwnerSub"))
+        })
     }
 
     var currentTenantSlug: String? {
@@ -390,6 +396,7 @@ final class AppSettings {
     /// geplante/zugestellte Mitteilungen, URL-Cache und Cookies.
     func resetLocalData() {
         TripCoordinator.shared.resetLocalData()   // laufende Aufzeichnung verwerfen, Tracks löschen
+        E2EService.shared.wipe()   // Konto- und Stufenschlüssel (Speicher + Schlüsselbund) des Benutzers
         CrashReporter.deleteAll()   // Absturzberichte gehören zum Gerätezustand des bisherigen Benutzers (I5)
         store = nil
         backgroundStores = [:]

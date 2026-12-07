@@ -46,6 +46,9 @@ struct APIClient {
     let tokenProvider: (_ forceRefresh: Bool) async throws -> String
     /// Netzwerkzugriff (Tests ersetzen ihn); Standard: `APIClient.session` ohne Cache/Cookies.
     private(set) var transport: Transport = APIClient.defaultTransport
+    /// Verschlüsseltes Fahrzeugbuch: Header `Odovio-Keys` je Pfad (nil = keiner; `E2EService.keysHeader`).
+    /// Nur für Inhalte lesende Endpunkte verschlüsselter Fahrzeugbücher – Klartext-Mandanten senden nie Schlüssel.
+    private(set) var keysHeader: ((_ path: String) async -> String?)?
 
     init(baseURL: URL, tokenProvider: @escaping (_ forceRefresh: Bool) async throws -> String) {
         self.baseURL = baseURL
@@ -66,6 +69,16 @@ struct APIClient {
         copy.transport = transport
         return copy
     }
+
+    /// Kopie, die verschlüsselten Fahrzeugbüchern die Stufenschlüssel mitgibt (`Odovio-Keys`).
+    func with(keysHeader: @escaping (_ path: String) async -> String?) -> APIClient {
+        var copy = self
+        copy.keysHeader = keysHeader
+        return copy
+    }
+
+    /// Header-Name der Stufenschlüssel (docs/KRYPTO-SPEC.md Kap. 6)
+    static let keysHeaderName = "Odovio-Keys"
 
     /// Eigene Session ohne URL-Cache und ohne Cookies: API-Antworten (auch Belege) landen nie in
     /// `Caches/…/Cache.db` und bleiben nach Abmelden/Benutzerwechsel nicht liegen.
@@ -157,6 +170,9 @@ struct APIClient {
         }
         let token = try await tokenProvider(false)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let keysHeader, let keys = await keysHeader(path) {
+            req.setValue(keys, forHTTPHeaderField: Self.keysHeaderName)
+        }
         var (data, response) = try await transport(req)
         if (response as? HTTPURLResponse)?.statusCode == 401 {
             // Token evtl. serverseitig widerrufen/abgelaufen → einmal erneuern und wiederholen
@@ -168,6 +184,10 @@ struct APIClient {
             throw APIError(status: 0, message: "Keine HTTP-Antwort")
         }
         let retry = (http.value(forHTTPHeaderField: "Retry-After")).flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+        if http.statusCode == 428 {   // verschlüsseltes Fahrzeugbuch: Schlüssel fehlen → Entsperren anbieten
+            let requested = path
+            Task { @MainActor in E2EService.shared.keysRequired(path: requested) }
+        }
         return RawResponse(data: data, status: http.statusCode, retryAfter: retry)
     }
 
@@ -236,6 +256,9 @@ enum ErrorText {
         case 401:
             return "Sitzung abgelaufen – bitte neu anmelden."
         case 403:
+            if let detail, detail.contains("nicht zugeteilt") {   // verschlüsselt: Verwalter muss zuteilen
+                return "Schlüssel für diese Daten nicht zugeteilt – bitte einen Verwalter um die Freigabe bitten."
+            }
             return "Keine Berechtigung für diese Aktion." + (detail.map { " (\($0))" } ?? "")
         case 404:
             return detail.map { "Nicht gefunden: \($0)" } ?? "Nicht gefunden – evtl. storniert oder nicht mehr vorhanden."
@@ -243,6 +266,11 @@ enum ErrorText {
             return detail ?? "Konflikt mit dem Stand auf dem Server – bitte synchronisieren und erneut versuchen."
         case 413:
             return "Die Daten sind zu gross für den Server."
+        case 423:
+            return "Das Fahrzeugbuch wird gerade verschlüsselt – bis zum Abschluss schreibgeschützt. "
+                + "Deine Änderungen bleiben auf dem Gerät und werden danach übertragen."
+        case 428:
+            return "Schlüssel fehlen – bitte die Verschlüsselung in den Einstellungen entsperren."
         case 415:
             return "Dateiformat vom Server nicht akzeptiert."
         case 422, 400:

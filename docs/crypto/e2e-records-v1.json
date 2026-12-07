@@ -1,0 +1,890 @@
+{
+ "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+ "author_ed25519_pk": "ae57b697beb89b8642840f280eaa3986032cd478bc184009840cabf0057f790c",
+ "author_ed25519_seed": "e543ebf4cb0d3fbe4128b3719de41eb4a443a3679d0064529df51229d68137ec",
+ "cases": [
+  {
+   "content": {
+    "category": "business",
+    "customer_id": "6b1d2f3e-4a5b-4c6d-9e7f-8091a2b3c4d5",
+    "distance_gps": 41.5,
+    "driver_name": "Anna Muster",
+    "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000d2",
+    "end_at": "2026-12-01T00:10:00+01:00",
+    "end_label": "Baden/Dättwil",
+    "km_end": 12042,
+    "km_estimated": false,
+    "km_start": 12000,
+    "note": "Parkhaus 5.50",
+    "private_mode": false,
+    "purpose": "Kundentermin «Müller»",
+    "source": "auto",
+    "start_at": "2026-11-30T23:30:00+01:00",
+    "start_label": "Zürich, Bahnhofstrasse 1",
+    "status": "confirmed",
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "core": "3b0ca305d2848882763926454cb4832c2ad0dc193b4276b59cc0519e15f3863f",
+    "detail": "55dc296a87aa47550018738f305976654997d41af1d714faba6a22e36f91ff58"
+   },
+   "deleted": false,
+   "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000d2",
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c4",
+    "parts": {
+     "core": {
+      "ct": "y140ZtJLWRMDAqN97erfZVhKoX9Ylq3uoIQc45ras46h6kjWl91iQNZjVMhdD-Cv9xdv2ouatGy6OIVVYt0QzqVeoSz3d6z6ahHKh1RQsT6nA8g0Fz2jx1bp4GZweUQZJhh7F7zrCPsSO3lAZfeXXq_C0eOz-rLaRbBMY3mO8snQ7K8bfYiOmPf8rBemPW3KlBXszqk_MYAJsdnVUnc4nzy9TLdl8mEgGqwOB-L259edIb87W_U9RYPiL2vwXKQ3tgby4B4FH47IgBQwN6UzTod0DXI3E90u2SuHdQNM26qxoBfTs20DzVw2dnsO8SctNDGdbFtGTfwXmL8QA2o0Te4M3FBfWdihhOqPqjkWj9rif-AlNDyttYrhLFXjR_9AafwD_sdFEVksry7hW9EqEgwNMMNIGjHF4yuQV7gsDhp5Js-gUtf8JGKg5CFhOgeQp2rObEE4VR0iZOtpubprYXmUFvU3Ksm47vnXuqqCMKdAT79_DyXCkM1c",
+      "n": "4kd4TkiI-ObDhx8r",
+      "wraps": [
+       {
+        "ct": "ae6FtWEnGDb6syO5lD89zQ4y-MihRZgzThw_HpaYQhTovHLvZ9A_uW8XtHKVuJ_5",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "sqfG26Wd7HgaW139"
+       }
+      ]
+     },
+     "detail": {
+      "ct": "sxqOd_ByBSdgYcWYVIpCXQlkUSk2kJ_vDuD4VusELCWuPVKuwz_LlFzIHdc9AqX5mC0Vqz1tbkxq9u46tup9KKZ9WeG1AqiDCBvfX5N5bqgYExfOB9o7N-Y0wWtWHpK5xIbyTPYGJV4MVgSRXnnLdzKcpBIB7r6X-s-5kuxwS-aqdsEQwXYTdQHmVcbL-pABSOnFJNPSqdo_4LjBX5MVjNodiZMaExaC05NVvpQfzPGhJz1HkEpbSG8zCyBkZgGhXTFdr95cUw-i",
+      "n": "3HrMHlBYvd-XTT5t",
+      "wraps": [
+       {
+        "ct": "VZr0CSFZbQDe4jjzMU7sPecan7XwfXOzK-xnfQuT8Sp2YtI13i-Mqidc31RTZ8Iu",
+        "kid": "privat/read/1",
+        "n": "B6Ybk-9ntTejfeXM"
+       },
+       {
+        "ct": "ywjdTPbN6R5ABX__d1PBrHFtYHQyWVZBw-GW8QY79gNAcqpW-IBfE9DRnVqwyt4m",
+        "kid": "privat/shr.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01.8f1c2e4a-0000-4000-8000-0000000000d2/1",
+        "n": "K06Pg2cKZGXr7KSy"
+       }
+      ]
+     }
+    },
+    "period": "2026-11",
+    "sig": "wNXRMrDsTeSXDdcXR0IWI8hVxAq-zsvZ6MBYTa5H8j9Yc1DvHzt5lKb0cCGIRWZmbEHy0BHc9WIfeQ97fPiGAQ",
+    "tenant": "privat",
+    "type": "trip",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 3
+   },
+   "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c4",
+   "name": "trip_business",
+   "nonces": {
+    "core": "e247784e4888f8e6c3871f2b",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "b2a7c6dba59dec781a5b5dfd",
+    "detail": "dc7acc1e5058bddf974d3e6d",
+    "detail:privat/read/1": "07a61b93ef67b537a37de5cc",
+    "detail:privat/shr.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01.8f1c2e4a-0000-4000-8000-0000000000d2/1": "2b4e8f83670a6465ebeca4b2"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "category",
+      "distance_gps",
+      "driver_name",
+      "driver_sub",
+      "end_at",
+      "km_end",
+      "km_estimated",
+      "km_start",
+      "private_mode",
+      "source",
+      "start_at",
+      "status",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"category\":\"business\",\"distance_gps\":41.5,\"driver_name\":\"Anna Muster\",\"driver_sub\":\"8f1c2e4a-0000-4000-8000-0000000000d2\",\"end_at\":\"2026-12-01T00:10:00+01:00\",\"km_end\":12042,\"km_estimated\":false,\"km_start\":12000,\"private_mode\":false,\"source\":\"auto\",\"start_at\":\"2026-11-30T23:30:00+01:00\",\"status\":\"confirmed\",\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    },
+    "detail": {
+     "fields": [
+      "customer_id",
+      "end_label",
+      "note",
+      "purpose",
+      "start_label"
+     ],
+     "kids": [
+      "privat/read/1",
+      "privat/shr.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01.8f1c2e4a-0000-4000-8000-0000000000d2/1"
+     ],
+     "plaintext": "{\"customer_id\":\"6b1d2f3e-4a5b-4c6d-9e7f-8091a2b3c4d5\",\"end_label\":\"Baden/Dättwil\",\"note\":\"Parkhaus 5.50\",\"purpose\":\"Kundentermin «Müller»\",\"start_label\":\"Zürich, Bahnhofstrasse 1\"}"
+    }
+   },
+   "period": "2026-11",
+   "type": "trip",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 3
+  },
+  {
+   "content": {
+    "category": "private",
+    "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "km_end": 12060,
+    "km_estimated": false,
+    "km_start": 12042,
+    "private_mode": true,
+    "source": "manual",
+    "start_at": "2026-12-05T10:00:00+01:00",
+    "start_label": "Privat",
+    "status": "confirmed",
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "core": "d124b5038f1a658787e50d026018ea2b736bc33702ae2986ffdf784d86bf3ad2",
+    "detail": "a758d6ad756ac8368455417569f407a552b6deed0dd370ae2029bcaabce8ef78"
+   },
+   "deleted": false,
+   "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000a1",
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c5",
+    "parts": {
+     "core": {
+      "ct": "SnVv66VtTTqvVr8G-knE2hV0TWJMWbjEXJcLZxF5TqPZJSGXp2t_FdbRnK6jdHk5EKtf3uTO5lCD75-VoBtJhSeLNPm4oeYXVX5OQqiH3OQ-WWTpUlwxaFb7wcDAFz9x8iX2rJYdTI1abX0f2lXfOLjtgTgC-uVx3rBGNM5HxvD8CleEpN34bn8NVC7BCarWlZ662_6NMu9v3UVJ8aY6tLrle6zJEm7PHxUChLL9JsUCFyImw6-i92kpEtGn12Us2PuKjMzBktL5FSD84RmdtNbZZ95YD6j-rFKhHdrlzrPY3ddsMifsQ4nBEqqaZLA8fsALNSpRmC9WqZrVh3wHV2lUW07Db3y734GLPeGQ9fMzsOgaiutdLA_X9jq_SpIGMbRfRE4",
+      "n": "6Fft5cKY6gbVsE6j",
+      "wraps": [
+       {
+        "ct": "zpvTmuz8T8QAMZOBDljzH3Lr8B5QQPbVrJEZTpMSTan4DcJYnweTGdfLliWr83cN",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "8HKryqZGcbLp0mVj"
+       }
+      ]
+     },
+     "detail": {
+      "ct": "zNZtkui270OlH3xpzqisqz2lfMHn4U4JJFPQlzKTmBHzsNxonlJ3nA",
+      "n": "c4JLxFrMEXIidINE",
+      "wraps": [
+       {
+        "ct": "1jEqFBCGIcPQsP6apPnBOK1uuwEfbhgmHJokqPqNeWbTADNwmbJzvoW_xsEYgTiM",
+        "kid": "privat/priv/1",
+        "n": "bNMV3lEpcNl0-Op3"
+       }
+      ]
+     }
+    },
+    "period": "2026-12",
+    "sig": "6LfELWRKJiE8g3QVlJVriB4KISI060Culkjq-s5FJ_AW07rb6iE9M2KrglXQcMowJvy9_H-Z9HxI-xT74oXlCw",
+    "tenant": "privat",
+    "type": "trip",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 1
+   },
+   "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c5",
+   "name": "trip_private",
+   "nonces": {
+    "core": "e857ede5c298ea06d5b04ea3",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "f072abcaa64671b2e9d26563",
+    "detail": "73824bc45acc117222748344",
+    "detail:privat/priv/1": "6cd315de512970d974f8ea77"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "category",
+      "driver_sub",
+      "km_end",
+      "km_estimated",
+      "km_start",
+      "private_mode",
+      "source",
+      "start_at",
+      "status",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"category\":\"private\",\"driver_sub\":\"8f1c2e4a-0000-4000-8000-0000000000a1\",\"km_end\":12060,\"km_estimated\":false,\"km_start\":12042,\"private_mode\":true,\"source\":\"manual\",\"start_at\":\"2026-12-05T10:00:00+01:00\",\"status\":\"confirmed\",\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    },
+    "detail": {
+     "fields": [
+      "start_label"
+     ],
+     "kids": [
+      "privat/priv/1"
+     ],
+     "plaintext": "{\"start_label\":\"Privat\"}"
+    }
+   },
+   "period": "2026-12",
+   "type": "trip",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 1
+  },
+  {
+   "content": {
+    "category": "commute",
+    "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "km_end": 11010,
+    "km_estimated": false,
+    "km_start": 11000,
+    "private_mode": false,
+    "source": "manual",
+    "start_at": "2026-10-01T08:00:00+02:00",
+    "status": "locked",
+    "storno_reason": "Doppelt erfasst (Import)",
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "core": "56667159f04ef5d11fca4718c76b102a9b428a3f5bc97e34bbc5beaad9930011",
+    "detail": "8e81421e1c3bd8fc92726a7f81d7fdabd4eaaaaba6e652dc14abc800fce9c723"
+   },
+   "deleted": true,
+   "driver_sub": "8f1c2e4a-0000-4000-8000-0000000000a1",
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": true,
+    "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c6",
+    "parts": {
+     "core": {
+      "ct": "0OAYS5V8UQiXF7v1q6WvIqXhQ4AgG7briiJv8iQNaocnbiUcE_luat_eT7-tqnLPc-7eGtNeIzWGN4muPEK_N7D55i4A4YVcTYxuk7WBLawHWWWNS76aKdiECvtaCzkUc_IbfNfKI056GE1cA-qmVFjvqxsbsoYi-va9swdvTQgp4fGWuNp3vNFGzW1SbVUTEwhkfkHKxLkTVP_GaBvhCs2sBJCPgp4X7--yzTnr4_sUzJSek_gl40sIuChTxOol9jZqI5CXVnnzcVXjdwgBaf57qdq1TCP3jDiLBVLMujODI49leOfh_Yx5n1JuaTTqgD4Dcl8TvGUlkHA34VR4XPbS0ShQX1FdkUveIKPfc8wC5Co9jseATah1K7qfWX_f1Aoo",
+      "n": "1Z-6qgbX-Pp7psub",
+      "wraps": [
+       {
+        "ct": "PvYcHBioZ1wr0wGuRspzjvmPz8k1Lt-jnbBVO3QDYCgTqqhYIHrCeR39_fm3ILae",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "U8nja4uB2lm97WSc"
+       }
+      ]
+     },
+     "detail": {
+      "ct": "u1mJxaUWaW3Om0Wshu6DoFu_six3wWvt7mniLNAiwv3nfVJxcLfR_j0DWnWc0EvrQ1iVO0bHheXHcL3o",
+      "n": "NNIW90Ap8_3xlzKL",
+      "wraps": [
+       {
+        "ct": "gdgFofCAgGbd294ch35PkFpUd8RJp7dhM1jYYuxAdlPEzrvUHDTRCxSK0zMSRdt2",
+        "kid": "privat/read/1",
+        "n": "2yKJ0jJsV3w9pzq4"
+       }
+      ]
+     }
+    },
+    "period": "2026-10",
+    "sig": "HXEaQXnX8jmrKDvqXZwwCzBNhQMdHosSBKzN0e5fGNTxke-3JFdlCi8tE5CSKuBhhz5X_1ZM8NFV-c4QUSm8Bg",
+    "tenant": "privat",
+    "type": "trip",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 2
+   },
+   "id": "5a0c1e2d-3f4a-4b5c-8d6e-7f8091a2b3c6",
+   "name": "trip_storno",
+   "nonces": {
+    "core": "d59fbaaa06d7f8fa7ba6cb9b",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "53c9e36b8b81da59bded649c",
+    "detail": "34d216f74029f3fdf197328b",
+    "detail:privat/read/1": "db2289d2326c577c3da73ab8"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "category",
+      "driver_sub",
+      "km_end",
+      "km_estimated",
+      "km_start",
+      "private_mode",
+      "source",
+      "start_at",
+      "status",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"category\":\"commute\",\"driver_sub\":\"8f1c2e4a-0000-4000-8000-0000000000a1\",\"km_end\":11010,\"km_estimated\":false,\"km_start\":11000,\"private_mode\":false,\"source\":\"manual\",\"start_at\":\"2026-10-01T08:00:00+02:00\",\"status\":\"locked\",\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    },
+    "detail": {
+     "fields": [
+      "storno_reason"
+     ],
+     "kids": [
+      "privat/read/1"
+     ],
+     "plaintext": "{\"storno_reason\":\"Doppelt erfasst (Import)\"}"
+    }
+   },
+   "period": "2026-10",
+   "type": "trip",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 2
+  },
+  {
+   "content": {
+    "fuel_type": "diesel",
+    "initial_km": 10000,
+    "make": "Škoda",
+    "name": "Škoda Octavia",
+    "plate": "ZH 123 456"
+   },
+   "deks": {
+    "core": "55fe2239a5c524f229db23f7cb0479b83df33789dccef61f35a6f0e24674bf2c"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "parts": {
+     "core": {
+      "ct": "e0Fc25V8quiGA1vzROQhR0Zw7l5SvqbHWDzipZ1rnUfu61rb0n0wbpox8PmDhu074tBml7hCS8Abs9yI8ybb5EbSJ0FsHcLyH5RwXu4QDVIHfRep_7HArsmcOEZVHRiA-otRxTwbUZpsaPIpY3zmJVH1NnuIMQ",
+      "n": "lQg2kMFbkBii0Kfp",
+      "wraps": [
+       {
+        "ct": "U1JFmNlNadO7fxG7nTF2H0ouFpZoz4TfSGMSzJA5-MyKsD9OJQsWxMS0gwZfPIeA",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "72qSi5XOcRB25_Ti"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "YGQx0_ahljmyDui6cZWDByQ8FPztdZVJaDVjlnIkKYooY3XAHdAT5hmv6IiDzxFA4OOHFiFmWfxEbEG10CYGAw",
+    "tenant": "privat",
+    "type": "vehicle",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 1
+   },
+   "id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "name": "vehicle",
+   "nonces": {
+    "core": "95083690c15b9018a2d0a7e9",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "ef6a928b95ce711076e7f4e2"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "fuel_type",
+      "initial_km",
+      "make",
+      "name",
+      "plate"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"fuel_type\":\"diesel\",\"initial_km\":10000,\"make\":\"Škoda\",\"name\":\"Škoda Octavia\",\"plate\":\"ZH 123 456\"}"
+    }
+   },
+   "period": null,
+   "type": "vehicle",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 1
+  },
+  {
+   "content": {
+    "correction_reason": "Liter korrigiert",
+    "date": "2026-12-01",
+    "full_tank": true,
+    "km": 12050,
+    "liters": 42.5,
+    "price_total": 80.25,
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "core": "e92365b6588794f883000c28149e869c67b5cfa41895d66d30ce16a6b17801a4"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9",
+    "parts": {
+     "core": {
+      "ct": "v1Ynq7S9UUEWIP8M0_jCc6U3EJ65U4U4jTAByEO_yhJ_0rsxswgxXX9T0S_1IqbhCRoIfrWvXimv0XuCGy_ZpLBSsaDssSL6Qr8d74--dFG_leExzq9anAolnpQ6iQc_hafqJUJppN9TTslJp7OECKDMw3JZ_dhXWNKCTmK3G4e1onLAKoHB4T5FWt_Nm1GLrqt09xLv_Yewx7qAZ6hUDtTGSYJ-y5t6u7fdLy3gYi5Bdqb7GxojzlZaw0-U4w",
+      "n": "Hv6NLiUk8UmizQdo",
+      "wraps": [
+       {
+        "ct": "4pNtq8q1T8F-9zbMrCSX0OQcsBjqLPjmA_852cy8zmzHgyhUNaQoRyvek__qfKmi",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "vUIUa2pAJeZcankL"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "yK7oQbq_Rq8qHW8Ty2ERRV_7tpT2ns_N_NfPYgLKfy7_gl183ZId4aTfPmRIWO0ZbVBHcwawJ8-YKbQmEbW-Dw",
+    "tenant": "privat",
+    "type": "fuel",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 2
+   },
+   "id": "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9",
+   "name": "fuel",
+   "nonces": {
+    "core": "1efe8d2e2524f149a2cd0768",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "bd42146b6a4025e65c6a790b"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "correction_reason",
+      "date",
+      "full_tank",
+      "km",
+      "liters",
+      "price_total",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"correction_reason\":\"Liter korrigiert\",\"date\":\"2026-12-01\",\"full_tank\":true,\"km\":12050,\"liters\":42.5,\"price_total\":80.25,\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    }
+   },
+   "period": null,
+   "type": "fuel",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 2
+  },
+  {
+   "content": {
+    "file_key": "McvS8qbDdOpMTPUMytSWnxR-RmOI6qky9gyQ6tRD5dA",
+    "fuel_id": "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9",
+    "kind": "receipt",
+    "mime": "image/jpeg",
+    "sha256": "41e5787e9f28562d07b891b1816b492309d646c0f2829743fa4963a9f9cc1d61",
+    "size": 4,
+    "taken_at": "2026-12-01T12:00:00+01:00"
+   },
+   "deks": {
+    "core": "a07487a7b9368a4bee56c3581bd028fcd256f0c956cd6017f7fec55b80d3dfff"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f901",
+    "parts": {
+     "core": {
+      "ct": "DkCxB0gQx4qbOEdzkiwZsWTMAO23Hb9ie5KZHqNex6gxSFcLUHBpQbZgZGsG_5Avv2bhmU6_idz-WKqrqNRru9QWp8QIhsPciyX0QzaRmQFcYwy1Rpa2GkDm8LZuySih4o0HgBMIbpM_8YD2NAdf6E-9HmbZ4j3S_3AWPY9XDjcC5SQzPbkR6sYvPJTM46wRoF9ppyvhKbnAdbbYwBocG3MvuxI1Z5UlMqbkDJnhVLC2RM1ywYbvD6ienJUFUUsDhpVzsUN4GNDUeWFctIyoidgWuOIt8R0792TeFAQ5qMbbQR02_9oaq1ufH51i1egy8hPL38rq1DEcC1EIHNXR-U_cjVu1fVlsqNdVBRMcG-awSLcKMpYQJXKMpx0",
+      "n": "peu6gDfj2hVgJyLt",
+      "wraps": [
+       {
+        "ct": "hS2aFnAcQ9ll-B3CTLj3VapMpeOBwneaM3sSb5to0wx4fmYt-3v72rAOixQB6P38",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "UUiEjJZ14Z0WNOt1"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "j1tq0JKnq5D_vDEbjZXHPt8LbIrghrI2XU69fgagE5BsvOQANGFInjWCIeAliLd4RKubF-Ujd_cTXlAXbAjPCg",
+    "tenant": "privat",
+    "type": "attachment",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 1
+   },
+   "id": "2c3d4e5f-6071-4829-93a4-b5c6d7e8f901",
+   "name": "attachment",
+   "nonces": {
+    "core": "a5ebba8037e3da15602722ed",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "5148848c9675e19d1634eb75"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "file_key",
+      "fuel_id",
+      "kind",
+      "mime",
+      "sha256",
+      "size",
+      "taken_at"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"file_key\":\"McvS8qbDdOpMTPUMytSWnxR-RmOI6qky9gyQ6tRD5dA\",\"fuel_id\":\"1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9\",\"kind\":\"receipt\",\"mime\":\"image/jpeg\",\"sha256\":\"41e5787e9f28562d07b891b1816b492309d646c0f2829743fa4963a9f9cc1d61\",\"size\":4,\"taken_at\":\"2026-12-01T12:00:00+01:00\"}"
+    }
+   },
+   "period": null,
+   "type": "attachment",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 1
+  },
+  {
+   "content": {
+    "anchor_seq": null,
+    "business_km": 300,
+    "closed_at": "2026-12-02T08:00:00+00:00",
+    "closed_by": "Anna Muster",
+    "commute_km": 41.5,
+    "corrections": 0,
+    "field_km": 0,
+    "km_end": 12042,
+    "km_start": 11500,
+    "month": "2026-11",
+    "private_km": 200.5,
+    "status": "closed",
+    "trips_count": 12,
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "core": "9f17405e534f138ea83f52bbe1208554a8e321d93579d2d8944768b1ee07e638"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "3d4e5f60-7182-4930-a4b5-c6d7e8f90a12",
+    "parts": {
+     "core": {
+      "ct": "_BkBy_jGPvR2lNaa2S3qUAG7kI7WbzQqjmg-Bk7R80IH0TMvWzoS4mpc0AM9f4NG2vGo_jx4jZPz1YOGs6LWqyTFJcbi6PYD2hKpvxTzg03ciYYT776GKbJa9RcsJWGNLQwYyqQkbVgQ6Dos9kv8945B-ycHpdqv2fWESM6aprCSDC2xukGzOY_kd9YYyTXseS1HWpUGzHFKwu-hgPZjc27NmwDvnOFlyhy0diG31UrOCOA530OnF6yO0rSNsJE98SKPJpFsm2fcX2a_GWjXnlNwQSBHBYQGhFgjhbpW89MGi6FiI7JGJ7ejdiiX5NdcOyNj9IQB3XKaE8KVrth02ZElk6kAJyzVZbzvvFHL1ksLhNZZn2HtfatceIZKAlvTkq2qa4Dt2-iBz66cm3m-WG2yFS_eW3bfUnWsoUM4-YWRVg",
+      "n": "nFgTKCV8yucVIGn5",
+      "wraps": [
+       {
+        "ct": "SgZrXyXY1oXinuFItnYen1voR8kf5UIeanPZgtC5q_H5SuFTg2RABAUHr_ELtS1H",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "wska1KSFGACk11Q8"
+       }
+      ]
+     }
+    },
+    "period": "2026-11",
+    "sig": "M31TvpfBTKFDFJS03wvvNIumN4b_mfyJ1DFOH0HVFU0hy3gsMlse6ovYuYToYHHLjItnB8DWJ_jsg-D06S1VBA",
+    "tenant": "privat",
+    "type": "trip_period",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 1
+   },
+   "id": "3d4e5f60-7182-4930-a4b5-c6d7e8f90a12",
+   "name": "trip_period",
+   "nonces": {
+    "core": "9c581328257ccae7152069f9",
+    "core:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "c2c91ad4a4851800a4d7543c"
+   },
+   "parts": {
+    "core": {
+     "fields": [
+      "anchor_seq",
+      "business_km",
+      "closed_at",
+      "closed_by",
+      "commute_km",
+      "corrections",
+      "field_km",
+      "km_end",
+      "km_start",
+      "month",
+      "private_km",
+      "status",
+      "trips_count",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"anchor_seq\":null,\"business_km\":300,\"closed_at\":\"2026-12-02T08:00:00+00:00\",\"closed_by\":\"Anna Muster\",\"commute_km\":41.5,\"corrections\":0,\"field_km\":0,\"km_end\":12042,\"km_start\":11500,\"month\":\"2026-11\",\"private_km\":200.5,\"status\":\"closed\",\"trips_count\":12,\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    }
+   },
+   "period": "2026-11",
+   "type": "trip_period",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 1
+  },
+  {
+   "content": {
+    "kind": "home",
+    "name": "Zuhause",
+    "private": true,
+    "radius_m": 150
+   },
+   "deks": {
+    "detail": "ba5ad7aacf666baa6d0625b40a2542a936a9e0f2836546494a62512d1f5797c8"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "4e5f6071-8293-4a41-b5c6-d7e8f90a1b23",
+    "parts": {
+     "detail": {
+      "ct": "gu6RWUkwIHh-uYAKN3z52i4uEj-44cc_TGf2Qe82XrTVatFF2ZTpr10PVeoghiPHjzggdvqiqeb4T99x6Cli5QwQY2jemTO_onzzUzvN",
+      "n": "C2tFsailPXiBds8Y",
+      "wraps": [
+       {
+        "ct": "z9rk2TDiJwIufFjMk7zF1Yo3B6zghj_2Tvbu8ytzcQ32tlf5Slf6oHjWRB6hFoCe",
+        "kid": "privat/priv/1",
+        "n": "GAuWvPPvqE5G1HQG"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "ooCcIOZ9w6swBkjVndUO-rWmA0u5ruzm9-CkrhNT43Ns8c6BJ-0vdTq_tO7UqDJD2zjeXOUPpien_jhyKwc5Dg",
+    "tenant": "privat",
+    "type": "place",
+    "v": 1,
+    "vehicle": null,
+    "version": 1
+   },
+   "id": "4e5f6071-8293-4a41-b5c6-d7e8f90a1b23",
+   "name": "place_private",
+   "nonces": {
+    "detail": "0b6b45b1a8a53d788176cf18",
+    "detail:privat/priv/1": "180b96bcf3efa84e46d47406"
+   },
+   "parts": {
+    "detail": {
+     "fields": [
+      "kind",
+      "name",
+      "private",
+      "radius_m"
+     ],
+     "kids": [
+      "privat/priv/1"
+     ],
+     "plaintext": "{\"kind\":\"home\",\"name\":\"Zuhause\",\"private\":true,\"radius_m\":150}"
+    }
+   },
+   "period": null,
+   "type": "place",
+   "vehicle": null,
+   "version": 1
+  },
+  {
+   "content": {
+    "kind": "work",
+    "lat": 47.375,
+    "lon": 8.5,
+    "name": "Büro",
+    "private": false,
+    "radius_m": 200
+   },
+   "deks": {
+    "detail": "1031c302cf532fb7984cc19671129bbb20d4083844321c8228f5ee1ae44a31d8"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "4e5f6071-8293-4a41-b5c6-d7e8f90a1b24",
+    "parts": {
+     "detail": {
+      "ct": "OTQp9ybBsLebqlqg72xsyOU-7sRLEDbjX_iB0qHIZeAL21wkEaFyQ0uMJLgjqMNf7vCr_ntmmW9FKjnHkXLKrOyZYyg5NYsPtFPcSahXn7XoRH8wNB6Fj9TqhYNM6J-rmwdxRQ",
+      "n": "TegwtWNs4Y2egJRV",
+      "wraps": [
+       {
+        "ct": "yWEYeTMBRNpXUQseYNYZld9ATPMOtY_gzGoamNB-c2WOM_bdm5m1CR_yNRoOwM88",
+        "kid": "privat/read/1",
+        "n": "4SXT0yN8S506QQuN"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "-aUFGY83rqeZJACQPOFqrRJLX7lNGUlnIp9HEjghIcq2jqEnsbf8_Sf9QbTqKfUDUxDWcuGlKqJJgyb2GtBUDg",
+    "tenant": "privat",
+    "type": "place",
+    "v": 1,
+    "vehicle": null,
+    "version": 4
+   },
+   "id": "4e5f6071-8293-4a41-b5c6-d7e8f90a1b24",
+   "name": "place",
+   "nonces": {
+    "detail": "4de830b5636ce18d9e809455",
+    "detail:privat/read/1": "e125d3d3237c4b9d3a410b8d"
+   },
+   "parts": {
+    "detail": {
+     "fields": [
+      "kind",
+      "lat",
+      "lon",
+      "name",
+      "private",
+      "radius_m"
+     ],
+     "kids": [
+      "privat/read/1"
+     ],
+     "plaintext": "{\"kind\":\"work\",\"lat\":47.375,\"lon\":8.5,\"name\":\"Büro\",\"private\":false,\"radius_m\":200}"
+    }
+   },
+   "period": null,
+   "type": "place",
+   "vehicle": null,
+   "version": 4
+  },
+  {
+   "content": {
+    "name": "Motoröl 5W-30",
+    "unit": "l",
+    "unit_price": 18.5,
+    "vehicle_id": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01"
+   },
+   "deks": {
+    "detail": "6f55942c133c5e33674145166bd9769b8ca918cd2e09158538385b37ecd82b8f"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "5f607182-93a4-4b52-86d7-e8f90a1b2c34",
+    "parts": {
+     "detail": {
+      "ct": "NamBXAh07TE__-sfWV0Hos2y6gCLaplb8vsUMYRt7_EtRnfgKO9btQRL8qW3fcULruX-ZXFXHYlae6Av1YZ1IFHepfe5oQByOQHV6Bp6TrreQtE1EQ77pRJR9HXzlt2lMeXRLIxjhL01BOXAGRp1-kYBIZ3aAlZOg18",
+      "n": "Hbh-hWT3-VR1AFyZ",
+      "wraps": [
+       {
+        "ct": "4XgkbjI3GcVPjGVR05QxXETo8Ybn0XraKfryQSNoxK41mmaS1JxX2FZoAIBSrEW7",
+        "kid": "privat/read/1",
+        "n": "wSUVWleFgmW0YXVm"
+       },
+       {
+        "ct": "DHvMWFO4b_5u9tw4fSiK8MgI6xsFPtPiEslzFl9lZC_-ZGNNT-nB5ZwlJ2b4FSgJ",
+        "kid": "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1",
+        "n": "htat201qrWMBXIMi"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "s2-O3smcAmDfHg2BsUpa-nHS2wmSdYL-Z8hUhh7xuH1EkifsQxub5HfYAMZGElzHQFIBeyzSssUfKgoiX0BhCw",
+    "tenant": "privat",
+    "type": "material_article",
+    "v": 1,
+    "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+    "version": 1
+   },
+   "id": "5f607182-93a4-4b52-86d7-e8f90a1b2c34",
+   "name": "material_article",
+   "nonces": {
+    "detail": "1db87e8564f7f95475005c99",
+    "detail:privat/read/1": "c125155a57858265b4617566",
+    "detail:privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "86d6addb4d6aad63015c8322"
+   },
+   "parts": {
+    "detail": {
+     "fields": [
+      "name",
+      "unit",
+      "unit_price",
+      "vehicle_id"
+     ],
+     "kids": [
+      "privat/read/1",
+      "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1"
+     ],
+     "plaintext": "{\"name\":\"Motoröl 5W-30\",\"unit\":\"l\",\"unit_price\":18.5,\"vehicle_id\":\"0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01\"}"
+    }
+   },
+   "period": null,
+   "type": "material_article",
+   "vehicle": "0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01",
+   "version": 1
+  },
+  {
+   "content": {
+    "name": "Müller AG",
+    "note": "Kontakt: Frau Müller",
+    "ref": "K-17"
+   },
+   "deks": {
+    "detail": "d20e378f3eaf9fab3964f4224d690e23b778e4152d0664ebc932e7be47c149d8"
+   },
+   "deleted": false,
+   "driver_sub": null,
+   "envelope": {
+    "author": "8f1c2e4a-0000-4000-8000-0000000000a1",
+    "deleted": false,
+    "id": "6b1d2f3e-4a5b-4c6d-9e7f-8091a2b3c4d5",
+    "parts": {
+     "detail": {
+      "ct": "BQwy05jPxwAFBGWlwZSJtX3DX5Y1qoyOmLhWD4vzCcRMM8UermfPpAJE3Ivd24RkX1RMGVm4r4DrMHyUC5iopaRJNrvW6KHpt0imMjAWuGi0",
+      "n": "SGa6HOe0yL10tTy-",
+      "wraps": [
+       {
+        "ct": "t5hd3r9HD14gaMZv4qjE4ROnr-acCd4wUAiAoUr97gWXWjETGITsDAjZm6fROv7-",
+        "kid": "privat/read/1",
+        "n": "50HAnpa0_yDVb3UO"
+       }
+      ]
+     }
+    },
+    "period": null,
+    "sig": "etjBmjRexlIlsD9zDG6f4yT26o2jWgZ4-g-oddiU4_AK4gtsHq9sJ49PwIZKK4Lw8nTBuRh0jcowqBmE6IZ6DQ",
+    "tenant": "privat",
+    "type": "customer",
+    "v": 1,
+    "vehicle": null,
+    "version": 1
+   },
+   "id": "6b1d2f3e-4a5b-4c6d-9e7f-8091a2b3c4d5",
+   "name": "customer",
+   "nonces": {
+    "detail": "4866ba1ce7b4c8bd74b53cbe",
+    "detail:privat/read/1": "e741c09e96b4ff20d56f750e"
+   },
+   "parts": {
+    "detail": {
+     "fields": [
+      "name",
+      "note",
+      "ref"
+     ],
+     "kids": [
+      "privat/read/1"
+     ],
+     "plaintext": "{\"name\":\"Müller AG\",\"note\":\"Kontakt: Frau Müller\",\"ref\":\"K-17\"}"
+    }
+   },
+   "period": null,
+   "type": "customer",
+   "vehicle": null,
+   "version": 1
+  }
+ ],
+ "level_keys": {
+  "privat/priv/1": "82bf4ed9bcf7c44f93d3dfc46304b5c33c6e635e957aef78b401e839e9643f16",
+  "privat/read/1": "0c71d74e8e42632aef036c78111450704c62e1ca5ca9a52a391663045d4073ce",
+  "privat/shr.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01.8f1c2e4a-0000-4000-8000-0000000000d2/1": "eeee638bee922142f7a0a2ab864cc22f297ae756cd28dd0efd110fdc986869ea",
+  "privat/veh.0c8f6a52-1d2e-4c3b-9a4f-5e6d7c8b9a01/1": "b822afeb3e389adb6de0f943aedcd07f0591ad6c870f5122adabdef65277a778"
+ },
+ "note": "Teile/Stufen je Typ wie app.vault.part_fields/app.e2e_migration.expect; Teil-Klartext = JSON mit sortierten Schlüsseln ohne Leerzeichen; DEK/Nonces fest (deks, nonces).",
+ "suite": "odovio-v1",
+ "tenant": "privat",
+ "trip_detail_fields": [
+  "correction_reason",
+  "customer_id",
+  "customer_name",
+  "end_label",
+  "end_place_id",
+  "note",
+  "purpose",
+  "split_of",
+  "start_label",
+  "start_place_id",
+  "storno_reason",
+  "suggestion_category",
+  "suggestion_confidence",
+  "suggestion_customer_id",
+  "suggestion_purpose",
+  "suggestion_reason",
+  "suggestion_source",
+  "track_hash"
+ ]
+}

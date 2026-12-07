@@ -147,6 +147,10 @@ jobs:
           if $PB -c "Print :ProvisionedDevices" "$RUNNER_TEMP/profile.plist" >/dev/null 2>&1; then
             echo "::error::Profil enthält Geräte (Development/Ad-hoc) – nötig ist ein App-Store-Profil"; exit 1
           fi
+          # Passkeys (webcredentials:www.odovio.ch, Fahrzeugbuch.entitlements) brauchen Associated Domains im Profil
+          if ! $PB -c "Print :Entitlements:com.apple.developer.associated-domains" "$RUNNER_TEMP/profile.plist" >/dev/null 2>&1; then
+            echo "::error::Profil ohne «Associated Domains»: im Developer-Portal für $BUNDLE_ID die Capability Associated Domains aktivieren, das App-Store-Profil neu erzeugen und als ASC_PROFILE hinterlegen (docs/TESTFLIGHT.md)"; exit 1
+          fi
           for d in ~/Library/MobileDevice/Provisioning\ Profiles ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles; do
             mkdir -p "$d" && cp "$P" "$d/$UUID.mobileprovision"
           done

@@ -224,8 +224,18 @@ final class TenantStore {
         if Demo.isActive { return nil }
         #endif
         guard !isBlobPending(a.id) else { return nil }   // noch nicht hochgeladen (anderes Gerät?)
-        guard let data = try? await apiProvider().download("api/t/\(tenant.slug)/attachments/\(a.id)/blob"),
+        guard var data = try? await apiProvider().download("api/t/\(tenant.slug)/attachments/\(a.id)/blob"),
               !data.isEmpty else { return nil }
+        if let fileKey = a.fileKey {   // verschlüsseltes Fahrzeugbuch: Chiffrat → JPEG
+            guard let key = try? OdovioCryptoV1.unb64(fileKey),
+                  let plain = try? E2EBlob.open(blob: data, fileKey: key, tenant: tenant.slug, attachmentId: a.id)
+            else {
+                notices.append("Beleg «\(a.kindLabel)» wurde nicht angezeigt: Die verschlüsselte Datei liess sich "
+                               + "nicht entschlüsseln (Datei beschädigt oder verändert).")
+                return nil
+            }
+            data = plain
+        }
         guard AttachmentFiles.sha256(data) == a.sha256.lowercased() else {
             notices.append("Beleg «\(a.kindLabel)» wurde nicht angezeigt: Die Prüfsumme der heruntergeladenen Datei "
                            + "stimmt nicht mit dem Beleg überein (Datei beschädigt oder verändert).")
@@ -834,6 +844,9 @@ final class TenantStore {
             throw APIError(status: 422, message: "Nur abgelaufene Monate können abgeschlossen werden.")
         }
         await sync()   // ausstehende Fahrten zuerst übertragen
+        if E2EService.shared.isEncrypted(tenant.slug) {
+            return try await closeMonthEncrypted(vehicleId: vehicleId, month: month, force: force, reason: reason)
+        }
         var payload: [String: Any] = ["force": force]
         if let r = reason?.nilIfEmpty { payload["reason"] = String(r.prefix(500)) }
         let body = try JSONSerialization.data(withJSONObject: payload)
@@ -1189,6 +1202,7 @@ final class TenantStore {
         repeat {
             rerunRequested = false
             do {
+                await prepareEncryption()
                 let needsFullPull = try await push()
                 try await pull(full: needsFullPull || fullPullRequested)
                 fullPullRequested = false
@@ -1227,12 +1241,35 @@ final class TenantStore {
     private func push() async throws -> Bool {
         var rejected = false
         var batchSize = Self.maxBatch
+        var modeSwitched = false
         while !outbox.isEmpty {
             let batch = Array(outbox.prefix(batchSize))
-            let body = try Self.syncBody(batch)
+            let encrypted = E2EService.shared.isEncrypted(tenant.slug)
+            let body: Data
+            if encrypted {
+                // Umschläge erst beim Senden (Version = Basis + 1, Schlüssel evtl. erst jetzt vorhanden).
+                // nil: einzelne Ops liessen sich nicht versiegeln (abgelegt) → Stapel neu bilden
+                guard let sealed = try await e2eSyncBody(batch) else {
+                    rejected = true
+                    continue
+                }
+                body = sealed
+            } else {
+                body = try Self.syncBody(batch)
+            }
             let response: SyncResponse
             do {
                 response = try await apiProvider().send("POST", "api/t/\(tenant.slug)/sync", body: body)
+            } catch let error as APIError where error.status == 423 {
+                // Umstellung läuft: Ops bleiben in der Outbox, Hinweis über syncError/Banner
+                E2EService.shared.setMode(.migrating, for: tenant.slug)
+                throw error
+            } catch let error as APIError where error.status == 409 && !modeSwitched
+                        && Self.e2eModeConflict(error.message) != nil {
+                // Op-Format passt nicht zum Modus (verschlüsselt ↔ Klartext): Modus übernehmen, einmal neu senden
+                E2EService.shared.setMode(Self.e2eModeConflict(error.message)!, for: tenant.slug)
+                modeSwitched = true
+                continue
             } catch let error as APIError where error.status == 413 {
                 if batch.count > 1 {
                     batchSize = max(1, batch.count / 2)
@@ -1250,7 +1287,15 @@ final class TenantStore {
 
             let ops = Dictionary(batch.map { ($0.opId, $0) }, uniquingKeysWith: { a, _ in a })
             let done = Set(response.results.map(\.opId))
-            for r in response.results {
+            // Verschlüsselt: «Versionskonflikt» (Umschlag mit veralteter Version) → einmal mit aktueller Version
+            // neu signieren; der Server meldet dann wie im Klartext «conflict» (deine Version gilt).
+            var resign: [String: Int] = [:]
+            for r in response.results where encrypted && r.status == "rejected" {
+                if let v = r.version, (r.error ?? "").hasPrefix("Versionskonflikt"), ops[r.opId]?.e2eVersion == nil {
+                    resign[r.opId] = v + 1
+                }
+            }
+            for r in response.results where resign[r.opId] == nil {
                 switch r.status {
                 case "conflict":
                     notices.append("Konflikt bei \(Self.entityLabel(r.entity)): deine Version wurde übernommen, "
@@ -1265,8 +1310,11 @@ final class TenantStore {
                     break
                 }
             }
-            outbox.removeAll { done.contains($0.opId) }
-            for r in response.results {
+            outbox.removeAll { done.contains($0.opId) && resign[$0.opId] == nil }
+            for i in outbox.indices {
+                if let v = resign[outbox[i].opId] { outbox[i].e2eVersion = v }
+            }
+            for r in response.results where resign[r.opId] == nil {
                 if let v = r.version { setVersion(r.entity, r.id, v) }
             }
             persist()
@@ -1282,10 +1330,17 @@ final class TenantStore {
         var firstPage = true
         let previousPlaces = places   // Wohnort-Koordinaten bleiben lokal
         while true {
-            let ch: ChangesResponse = try await apiProvider().get(
-                "api/t/\(tenant.slug)/changes",
-                query: [URLQueryItem(name: "since", value: String(since)),
-                        URLQueryItem(name: "limit", value: String(Self.pageLimit))])
+            let raw: Data
+            do {
+                raw = try await apiProvider().download(
+                    "api/t/\(tenant.slug)/changes",
+                    query: [URLQueryItem(name: "since", value: String(since)),
+                            URLQueryItem(name: "limit", value: String(Self.pageLimit))])
+            } catch let error as APIError where error.status == 423 {
+                E2EService.shared.setMode(.migrating, for: tenant.slug)   // Umstellung läuft
+                throw error
+            }
+            let ch = try await decodeChanges(raw)
             if full && firstPage { clearForFullPull(ch) }
             firstPage = false
             apply(ch, previousPlaces: previousPlaces)
@@ -1359,9 +1414,25 @@ final class TenantStore {
                 notices.append("Beleg-Foto ist nicht mehr auf dem Gerät und konnte nicht hochgeladen werden.")
                 continue
             }
+            var body = data
+            var contentType = a.mime
+            if let fileKey = a.fileKey {   // verschlüsseltes Fahrzeugbuch: nur das Chiffrat verlässt das Gerät
+                guard let key = try? OdovioCryptoV1.unb64(fileKey),
+                      let sealed = try? E2EBlob.seal(file: data, fileKey: key, tenant: tenant.slug, attachmentId: id)
+                else {
+                    pendingBlobs.removeAll { $0 == id }
+                    changed = true
+                    notices.append("Beleg-Foto konnte nicht verschlüsselt werden und wurde nicht hochgeladen.")
+                    continue
+                }
+                body = sealed
+                contentType = "application/octet-stream"
+            } else if E2EService.shared.isEncrypted(tenant.slug) {
+                continue   // Metadaten noch nicht als Umschlag gesendet (ohne file_key) → nach dem nächsten Push
+            }
             do {
                 try await apiProvider().upload(path: "api/t/\(tenant.slug)/attachments/\(id)/blob",
-                                               data: data, contentType: a.mime)
+                                               data: body, contentType: contentType)
                 pendingBlobs.removeAll { $0 == id }   // 200 (bereits vorhanden) oder 201 (neu)
                 changed = true
             } catch let error as APIError {
@@ -2157,5 +2228,287 @@ private final class ObserverBag {
 
     deinit {
         for t in tokens { NotificationCenter.default.removeObserver(t) }
+    }
+}
+
+// MARK: - Verschlüsseltes Fahrzeugbuch (Variante B, docs/KRYPTO-FELDER.md)
+
+extension TenantStore {
+    /// Modus des Fahrzeugbuchs (nil = noch unbekannt; wird beim Sync erkannt)
+    var cryptoMode: E2EMode? { isLocal ? nil : E2EService.shared.mode(tenant.slug) }
+    var isEncrypted: Bool { cryptoMode == .encrypted }
+    /// Umstellung läuft: Server nimmt nichts an (423), Änderungen bleiben in der Outbox
+    var isMigrating: Bool { cryptoMode == .migrating }
+
+    static let incompletePrefix = "e2eIncomplete-"
+
+    /// 409 des Syncs wegen falschem Op-Format → Modus (app.e2e_sync PLAINTEXT_REJECTED / ENVELOPE_REJECTED).
+    nonisolated static func e2eModeConflict(_ message: String) -> E2EMode? {
+        if message.contains("Fahrzeugbuch ist nicht verschlüsselt") { return .plain }
+        if message.contains("Fahrzeugbuch ist verschlüsselt") { return .encrypted }
+        return nil
+    }
+
+    /// Vor dem Sync: Schlüsselbund laden (Zuteilungen höchstens alle 10 min) und – falls ein früherer Pull Einträge
+    /// mangels Schlüssel auslassen musste und inzwischen neue Schlüssel da sind – vollständig neu abgleichen.
+    fileprivate func prepareEncryption() async {
+        guard !isLocal else { return }
+        let slug = tenant.slug
+        if E2EService.shared.mode(slug) == .migrating, !isVehicleScoped {
+            await E2EService.shared.refreshMode(slug, api: apiProvider())   // Umstellung inzwischen fertig?
+        }
+        guard isEncrypted, let ring = await e2eKeyring() else { return }
+        let key = Self.incompletePrefix + slug
+        if let missing = UserDefaults.standard.string(forKey: key), missing != ring.fingerprint {
+            UserDefaults.standard.removeObject(forKey: key)
+            requestFullPull()
+        }
+    }
+
+    fileprivate func e2eKeyring(force: Bool = false) async -> E2EKeyring? {
+        await E2EService.shared.keyring(for: tenant, api: apiProvider(), sub: ownSub, force: force)
+    }
+
+    /// `/changes`-Seite dekodieren; Umschläge prüfen und entschlüsseln (Klartext-Mandanten unverändert).
+    fileprivate func decodeChanges(_ raw: Data) async throws -> ChangesResponse {
+        // Schnelltest ohne JSON-Parsen: in Zeichenketten wäre das Anführungszeichen maskiert (\")
+        guard raw.range(of: Data("\"env\":".utf8)) != nil, E2EPull.containsEnvelopes(raw) else {
+            return try APIClient.decoder.decode(ChangesResponse.self, from: raw)
+        }
+        E2EService.shared.setMode(.encrypted, for: tenant.slug)
+        guard let ring = await e2eKeyring() else {
+            E2EService.shared.noteLocked()
+            throw E2EError.locked
+        }
+        let authors = await E2EService.shared.authorKeys(E2EPull.authors(in: raw), api: apiProvider())
+        let result = try E2EPull.decrypt(raw, keyring: ring, authorKeys: authors)
+        if result.skipped > 0 {
+            // Ohne Schlüssel ausgelassen: nach neuen Zuteilungen vollständig neu laden (Cursor ist schon weiter)
+            UserDefaults.standard.set(ring.fingerprint, forKey: Self.incompletePrefix + tenant.slug)
+        }
+        if result.invalid > 0 {
+            notices.append("\(result.invalid) verschlüsselte(r) Eintrag/Einträge nicht übernommen: Signatur oder "
+                           + "Umschlag ungültig. Bitte die Integritätsprüfung im Web ausführen.")
+        }
+        return try APIClient.decoder.decode(ChangesResponse.self, from: result.data)
+    }
+
+    /// Nutzdaten des lokalen Objekts (für Stornos: der Umschlag trägt den vollständigen Inhalt).
+    fileprivate func localPayload(_ entity: String, _ id: String) -> Data? {
+        switch entity {
+        case Vehicle.entityName: return try? vehicles[id]?.payload()
+        case OdometerReading.entityName: return try? odometer[id]?.payload()
+        case FuelEntry.entityName: return try? fuel[id]?.payload()
+        case Maintenance.entityName: return try? maintenance[id]?.payload()
+        case MaintenanceItem.entityName: return try? items[id]?.payload()
+        case MaintenanceMaterial.entityName: return try? materials[id]?.payload()
+        case MaterialArticle.entityName: return try? articles[id]?.payload()
+        case Trip.entityName: return try? trips[id]?.payload()
+        case Place.entityName: return try? places[id]?.payload()
+        case Customer.entityName: return try? customers[id]?.payload()
+        case PurposeRule.entityName: return try? rules[id]?.payload()
+        case TaxParam.entityName: return try? taxParams[id]?.payload()
+        case Attachment.entityName: return try? attachments[id]?.payload()
+        default: return nil
+        }
+    }
+
+    /// JSON-Körper für `/sync` eines verschlüsselten Fahrzeugbuchs: je Op ein signierter Umschlag (`env`) und die
+    /// unsignierten Elternverweise (`meta`). `nil`: mindestens eine Op liess sich nicht versiegeln (fehlende
+    /// Zuteilung o. ä.) und wurde als abgelehnt abgelegt – der Aufrufer bildet den Stapel neu.
+    /// Gesperrt (Kontoschlüssel nicht auf dem Gerät) → `E2EError.locked`, Ops bleiben in der Outbox.
+    fileprivate func e2eSyncBody(_ batch: [PendingOp]) async throws -> Data? {
+        guard let sub = ownSub, let account = KeyVault.shared.accountKeys(sub: sub) else {
+            E2EService.shared.noteLocked()
+            throw E2EError.locked
+        }
+        guard var ring = await e2eKeyring() else { throw E2EError.locked }
+        var ops: [[String: Any]] = []
+        var failed = false
+        for op in batch {
+            do {
+                ops.append(try await e2eOp(op, ring: &ring, sub: sub, seed: account.ed25519Seed))
+            } catch let error as E2EError where error == .locked {
+                throw error
+            } catch let error as URLError {
+                throw error   // offline (Bootstrap eines Fahrzeugschlüssels) → später erneut
+            } catch let error as APIError where error.status == 0 || error.status >= 500 || error.status == 429 {
+                throw error
+            } catch {
+                failed = true
+                recordRejection(entity: op.entity, entityId: op.entityId, op: op, error: error.userMessage)
+                notices.append("\(describeEntity(op.entity, op.entityId)) nicht gesendet: \(error.userMessage)")
+                if op.entity == Attachment.entityName { pendingBlobs.removeAll { $0 == op.entityId } }
+                outbox.removeAll { $0.opId == op.opId }
+                persist()
+            }
+        }
+        if failed { return nil }
+        return try JSONSerialization.data(withJSONObject: ["ops": ops])
+    }
+
+    /// Eine Op als Umschlag (KRYPTO-FELDER.md §5): Inhalt = Felder wie im Klartext-Sync, Begründung als
+    /// `storno_reason` (Storno) bzw. `correction_reason` (Änderung); Fahrzeug/Monat/Fahrer als Metadaten.
+    fileprivate func e2eOp(_ op: PendingOp, ring: inout E2EKeyring, sub: String,
+                           seed: Data) async throws -> [String: Any] {
+        let deleting = op.action == "delete"
+        guard let source = op.data ?? localPayload(op.entity, op.entityId),
+              var content = try JSONSerialization.jsonObject(with: source) as? [String: Any] else {
+            throw E2EError.contentInvalid
+        }
+        if let reason = op.reason {
+            content[deleting ? "storno_reason" : "correction_reason"] = reason
+        }
+        var meta: [String: Any] = [:]
+        var vehicle: String?
+        var period: String?
+        var driverSub: String?
+        switch op.entity {
+        case Vehicle.entityName:
+            vehicle = op.entityId
+        case OdometerReading.entityName, FuelEntry.entityName, Maintenance.entityName, MaterialArticle.entityName:
+            vehicle = content["vehicle_id"] as? String
+        case MaintenanceItem.entityName, MaintenanceMaterial.entityName:
+            guard let mid = content["maintenance_id"] as? String else { throw E2EError.vehicleMissing }
+            meta["maintenance_id"] = mid
+            vehicle = maintenance[mid]?.vehicleId
+        case Trip.entityName:
+            vehicle = content["vehicle_id"] as? String
+            let start = content["start_at"] as? String
+            period = start.flatMap { ISODate.parse($0) }.map { LogbookRules.month($0) } ?? start.map { String($0.prefix(7)) }
+            if content["driver_sub"] as? String == nil, op.baseVersion == nil, let own = ownSub {
+                content["driver_sub"] = own   // im Klartext setzt der Server den Fahrer, hier der Umschlag
+            }
+            driverSub = content["driver_sub"] as? String
+        case "trip_period":
+            vehicle = content["vehicle_id"] as? String
+            period = content["month"] as? String
+        case Attachment.entityName:
+            try e2eAttachment(op.entityId, content: &content, meta: &meta)
+            let fid = content["fuel_id"] as? String, mid = content["maintenance_id"] as? String
+            vehicle = (content["vehicle_id"] as? String) ?? fid.flatMap { fuel[$0]?.vehicleId }
+                ?? mid.flatMap { maintenance[$0]?.vehicleId }
+        default:
+            break
+        }
+        // Neues Fahrzeug: Verwalter legt den Fahrzeugschlüssel an (sonst fehlt die Zuteilung → Fehler)
+        if let vehicle, E2ERecords.rule(op.entity)?.parts.contains("core") == true, !ring.holds("veh.\(vehicle)") {
+            ring = try await E2EService.shared.ensureLevel("veh.\(vehicle)", tenant: tenant, ring: ring,
+                                                            api: apiProvider(), sub: sub)
+        }
+        let version = op.e2eVersion ?? (op.baseVersion ?? 0) + 1
+        let env = try E2ERecords.seal(type: op.entity, id: op.entityId, version: version, deleted: deleting,
+                                      content: content, vehicle: vehicle, period: period, driverSub: driverSub,
+                                      tenant: tenant.slug, author: sub, authorSeed: seed, keyring: ring)
+        let envObject = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(env))
+        var d: [String: Any] = ["op_id": op.opId, "entity": op.entity, "id": op.entityId, "action": op.action,
+                                "client_ts": op.clientTs, "env": envObject]
+        d["base_version"] = op.baseVersion ?? NSNull()
+        if !meta.isEmpty { d["meta"] = meta }
+        if let reason = op.reason { d["reason"] = reason }
+        return d
+    }
+
+    /// Beleg: `file_key` sicherstellen (lokal gespeichert, gleich für alle Versionen) und Chiffrat-Metadaten
+    /// (`blob_sha256`/`blob_size`) – bekannt vom Server oder aus der lokalen Datei (deterministisches Chiffrat).
+    fileprivate func e2eAttachment(_ id: String, content: inout [String: Any], meta: inout [String: Any]) throws {
+        var a = attachments[id]
+        let fileKey = (content["file_key"] as? String) ?? a?.fileKey ?? OdovioCryptoV1.b64(E2EBlob.newFileKey())
+        content["file_key"] = fileKey
+        for key in ["fuel_id", "maintenance_id"] {
+            if let v = content[key] as? String { meta[key] = v }
+        }
+        if a != nil, a?.fileKey != fileKey { a?.fileKey = fileKey }
+        if let sha = a?.blobSha256, let size = a?.blobSize {
+            meta["blob_sha256"] = sha
+            meta["blob_size"] = size
+        } else if let file = AttachmentFiles.read(id, directory: attachmentDirectory),
+                  let key = try? OdovioCryptoV1.unb64(fileKey) {
+            let cipher = try E2EBlob.seal(file: file, fileKey: key, tenant: tenant.slug, attachmentId: id)
+            meta["blob_sha256"] = AttachmentFiles.sha256(cipher)
+            meta["blob_size"] = cipher.count
+            a?.blobSha256 = AttachmentFiles.sha256(cipher)
+            a?.blobSize = cipher.count
+        }
+        if let a, a != attachments[id] {
+            attachments[id] = a
+            persist()
+        }
+    }
+
+    // MARK: Monatsabschluss (verschlüsselt)
+
+    /// Der Server liefert nur einen Vorschlag (`sign_required`, trips.close_proposal): Namen einfrieren und Fahrten
+    /// sperren (neue, signierte Versionen), danach der signierte `trip_period`. Alles in einer Outbox-Folge; der
+    /// Server sperrt den Monat ab dem Abschluss über die Metadaten.
+    fileprivate func closeMonthEncrypted(vehicleId: String, month: String, force: Bool,
+                                         reason: String?) async throws -> PeriodCloseResponse {
+        guard isEncrypted, !isVehicleScoped else {
+            throw APIError(status: 403, message: "Monatsabschluss nur für Mitglieder")
+        }
+        var payload: [String: Any] = ["force": force]
+        if let r = reason?.nilIfEmpty { payload["reason"] = String(r.prefix(500)) }
+        let raw = try APIClient.check(try await apiProvider().rawResponse(
+            "POST", "api/t/\(tenant.slug)/vehicles/\(vehicleId)/periods/\(month)/close",
+            body: try JSONSerialization.data(withJSONObject: payload)))
+        guard let json = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              json["sign_required"] as? Bool == true, var period = json["period"] as? [String: Any] else {
+            // Server hat selbst abgeschlossen (Klartext-Fahrzeugbuch)
+            let response = try APIClient.decoder.decode(PeriodCloseResponse.self, from: raw)
+            storePeriod(response.period)
+            await sync()
+            return response
+        }
+        guard period["vehicle_id"] as? String == vehicleId, period["month"] as? String == month else {
+            throw APIError(status: 409, message: "Abschlussvorschlag passt nicht zu Fahrzeug und Monat")
+        }
+        var freeze: [String: [String: Any]] = [:]
+        for f in json["freeze"] as? [[String: Any]] ?? [] {
+            guard let id = f["trip_id"] as? String else { continue }
+            freeze[id] = f.filter { $0.key != "trip_id" }
+        }
+        let periodId = UUID().uuidString.lowercased()
+        period["anchor_seq"] = NSNull()
+        let periodData = try JSONSerialization.data(withJSONObject: period)
+        var closed = try APIClient.decoder.decode(TripPeriod.self, from: periodData)
+        closed.id = periodId
+        closed.version = 1
+        let toLock = trips(for: vehicleId, month: month).filter { !$0.deleted && !$0.isLocked }
+        performBatch {
+            for t in toLock { lockForClose(t, changes: freeze[t.id] ?? [:]) }
+            enqueue(PendingOp(entity: "trip_period", entityId: periodId, action: "upsert", baseVersion: nil,
+                              data: periodData, clientTs: Self.now(), reason: nil))
+            storePeriod(closed)
+        }
+        await sync()
+        if let rejection = rejectedOps.first(where: { $0.entity == "trip_period" && $0.entityId == periodId }) {
+            periods.removeValue(forKey: periodId)
+            persist()
+            throw APIError(status: 409, message: rejection.error)
+        }
+        if outbox.contains(where: { $0.entityId == periodId }) {
+            throw APIError(status: 503, message: syncError ?? "Abschluss noch nicht übertragen – wird nachgeholt.")
+        }
+        let gaps = (json["gaps"] as? [Any])?.count ?? (json["gaps"] as? Int)
+        return PeriodCloseResponse(period: closed, lockedTrips: json["locked_trips"] as? Int, gaps: gaps,
+                                   forced: json["forced"] as? Bool)
+    }
+
+    /// Fahrt für den Abschluss sperren: eingefrorene Namen (Kunde, Orte) übernehmen, Status «locked».
+    private func lockForClose(_ t: Trip, changes: [String: Any]) {
+        guard let encoded = try? APIClient.encoder.encode(t),
+              var dict = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return }
+        for (k, v) in changes { dict[k] = v }
+        dict["status"] = "locked"
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              var locked = try? APIClient.decoder.decode(Trip.self, from: data) else { return }
+        let base = t.version
+        locked.version = base + 1
+        locked.deleted = false
+        trips[t.id] = locked
+        // Inhalt inkl. customer_name (eingefroren), ohne Server-/Verwaltungsfelder
+        for key in ["id", "version", "deleted", "created_by", "updated_by"] { dict.removeValue(forKey: key) }
+        enqueue(PendingOp(entity: Trip.entityName, entityId: t.id, action: "upsert", baseVersion: base,
+                          data: try? JSONSerialization.data(withJSONObject: dict), clientTs: Self.now(), reason: nil))
     }
 }

@@ -116,6 +116,10 @@ struct SettingsView: View {
                          + "eines anderen Fahrzeugbuchs.")
                 }
 
+                if !AppMode.isDemo {   // Demo/Screenshots: ohne Server-Abfrage
+                    EncryptionSection()
+                }
+
                 if let store = settings.store {
                     sharedSection(store)
                     if store.hasMasterData {

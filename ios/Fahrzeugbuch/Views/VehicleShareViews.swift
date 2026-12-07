@@ -323,6 +323,9 @@ struct InviteFlowView: View {
     @State private var liveReady = false
     @State private var checkedCamera = false
     @State private var photoItem: PhotosPickerItem?
+    /// Verschlüsseltes Fahrzeugbuch (Einladung mit `#k=` bzw. als verschlüsselt bekannt): Hinweis nach dem Annehmen
+    @State private var encryptedInvite = false
+    @State private var showE2ESetup = false
     /// Nur Anzeige (Screenshots): Vorschau vorgegeben, ohne Server
     private let isPreview: Bool
 
@@ -346,6 +349,11 @@ struct InviteFlowView: View {
                 }
         }
         .task(id: token) { await loadPreview() }
+        // Einladungsgeheimnis nur so lange wie dieses Blatt im Speicher
+        .onDisappear { E2EService.shared.rememberInviteSecret(nil) }
+        .sheet(isPresented: $showE2ESetup) {
+            E2ESetupView(purpose: .newAccount).environment(settings)
+        }
     }
 
     @ViewBuilder
@@ -460,6 +468,7 @@ struct InviteFlowView: View {
         }
         message = nil
         linkHost = InviteLink.webHost(in: payload)
+        if let secret = InviteLink.keySecret(from: payload) { E2EService.shared.rememberInviteSecret(secret) }
         token = found
     }
 
@@ -548,13 +557,27 @@ struct InviteFlowView: View {
     private func acceptedView(_ result: InviteAcceptResult) -> some View {
         let vehicleName = preview?.vehicle.title ?? "Das Fahrzeug"
         let tenantName = preview?.tenant.title ?? result.tenant.title
+        let e2e = E2EService.shared
         return ContentUnavailableView {
             Label("Fahrzeug hinzugefügt", systemImage: "checkmark.circle.fill")
         } description: {
             Text("«\(vehicleName)» aus «\(tenantName)» erscheint in der Fahrzeugliste unter «Geteilte Fahrzeuge».")
+            if encryptedInvite {
+                Text(e2e.accountState == .notSetUp
+                     ? "Das Fahrzeugbuch ist Ende-zu-Ende-verschlüsselt. Richte zuerst deine Verschlüsselung ein; "
+                       + "danach wartet es auf Freigabe durch Verwalter."
+                     : "Das Fahrzeugbuch ist Ende-zu-Ende-verschlüsselt – wartet auf Freigabe durch Verwalter. "
+                       + "Sobald dir die Schlüssel zugeteilt sind, erscheinen die Einträge.")
+            }
         } actions: {
-            Button("Fahrzeug anzeigen") { open(result) }
-                .buttonStyle(.borderedProminent)
+            if encryptedInvite && e2e.accountState == .notSetUp {
+                Button("Verschlüsselung einrichten") { showE2ESetup = true }
+                    .buttonStyle(.borderedProminent)
+                Button("Fahrzeug anzeigen") { open(result) }
+            } else {
+                Button("Fahrzeug anzeigen") { open(result) }
+                    .buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -587,10 +610,25 @@ struct InviteFlowView: View {
         do {
             let result = try await settings.api.acceptInvite(token: token)
             await settings.loadTenants()   // geteiltes Fahrzeug aus /api/me übernehmen
+            await noteEncryption(result.tenant.slug)
             accepted = result
         } catch {
             self.error = ShareText.inviteError(error)
         }
+    }
+
+    /// Einladung zu einem verschlüsselten Fahrzeugbuch: Das Geheimnis (`#k=`) bleibt ungenutzt, weil der Server
+    /// (noch) keinen Endpunkt für Einladungs-Schlüsselpakete hat (Lücke, docs/TESTFLIGHT.md) – die Schlüssel kommen
+    /// per Zuteilung eines Verwalters. Geheimnis sofort verwerfen.
+    private func noteEncryption(_ slug: String) async {
+        let e2e = E2EService.shared
+        let hadSecret = e2e.inviteSecret != nil
+        e2e.rememberInviteSecret(nil)
+        guard hadSecret || e2e.isEncrypted(slug) else { return }
+        encryptedInvite = true
+        e2e.setMode(.encrypted, for: slug)
+        e2e.markAwaitingGrant(slug)
+        await e2e.refreshAccount(api: settings.api, sub: E2EService.currentSub)
     }
 
     /// Blatt schliessen und das geteilte Fahrzeug öffnen (Fahrzeugbuch-Wechsel nach dem Schliessen).

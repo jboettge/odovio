@@ -21,10 +21,14 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
-        # CarPlay-Berechtigung nur Debug/Simulator, bis Apple sie für ch.odovio freischaltet (dann auch Release
-        # setzen und das App-Store-Profil neu erzeugen – sonst schlägt die Signierung fehl).
+        # CarPlay-Berechtigung nur Debug/Simulator, bis Apple sie für ch.odovio freischaltet (dann in
+        # Fahrzeugbuch.entitlements übernehmen und das App-Store-Profil neu erzeugen – sonst schlägt die Signierung fehl).
+        # Beide Dateien: Associated Domains webcredentials:www.odovio.ch (Passkeys der Verschlüsselung). Das
+        # App-Store-Profil (ASC_PROFILE) muss die Capability «Associated Domains» enthalten (docs/TESTFLIGHT.md).
         Debug:
           CODE_SIGN_ENTITLEMENTS: Fahrzeugbuch/CarPlay/CarPlay.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Fahrzeugbuch/Fahrzeugbuch.entitlements
     info:
       path: Fahrzeugbuch/Info.plist
       properties:
@@ -33,7 +37,12 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDevelopmentRegion: de
-        # Nur Standard-Krypto (HTTPS, CryptoKit-Hashes/Signaturprüfung) → keine Exportdeklaration nötig
+        # Exportkontrolle – OWNER-PRÜFUNG NÖTIG (docs/TESTFLIGHT.md «Exportkontrolle»): Die App verschlüsselt seit der
+        # Ende-zu-Ende-Verschlüsselung Nutzdaten selbst, ausschliesslich mit Standardalgorithmen aus Apples CryptoKit
+        # (AES-GCM, HKDF-SHA256, X25519/HPKE, Ed25519) – keine eigenen oder proprietären Verfahren. Annahme: weiterhin
+        # «exempt» (Standardverschlüsselung, Kategorie 5 Teil 2, Note 4 bzw. Mass-Market), daher bleibt der Wert
+        # false. Ob für den Vertrieb zusätzlich ein Jahresbericht (US BIS, Self-Classification) bzw. eine
+        # französische Erklärung nötig ist, entscheidet der Eigentümer – bis dahin nicht ändern.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         # CarPlay-Szene (Fahrt starten/beenden, Tanken); das iPhone-Fenster liefert SwiftUI

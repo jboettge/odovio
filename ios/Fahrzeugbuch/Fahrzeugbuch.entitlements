@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Release (App Store/TestFlight). Associated Domains: Passkeys mit Relying Party www.odovio.ch (Entsperren der
+     Ende-zu-Ende-Verschlüsselung, Crypto/PasskeyPRF.swift). Der Server liefert dazu
+     https://www.odovio.ch/.well-known/apple-app-site-association (server/app/web.py). Das App-Store-Profil muss die
+     Capability «Associated Domains» enthalten (docs/TESTFLIGHT.md; ios-testflight.yml prüft das). -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:www.odovio.ch</string>
+	</array>
+</dict>
+</plist>

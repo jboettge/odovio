@@ -16,10 +16,10 @@
 | Bundle-ID | `ch.odovio` (App in App Store Connect angelegt) |
 | Team-ID | `Q66V4Q95B4` (`project.yml`, Secret `TEAM_ID`) |
 | Secrets | `ASC_ISSUER_ID`, `ASC_KEY_ID`, `ASC_PRIVATE_KEY` (base64), `TEAM_ID`, `DIST_CERT_P12` (base64), `DIST_CERT_PASSWORD`, `ASC_PROFILE` (base64) |
-| Capabilities (App ID) | keine nötig. Background Mode `location` ist Info.plist, Mitteilungen nur lokal (kein Push) |
+| Capabilities (App ID) | **Associated Domains** (Passkeys `webcredentials:www.odovio.ch`, seit der Verschlüsselung – Profil neu erzeugen, s. «Ende-zu-Ende-Verschlüsselung»). Background Mode `location` ist Info.plist, Mitteilungen nur lokal (kein Push) |
 | Anzeigename | `odovio` |
 | Privacy-Manifest | `ios/Fahrzeugbuch/PrivacyInfo.xcprivacy`: kein Tracking; erhoben (verknüpft, App-Funktion): genauer Standort, Fotos, Nutzerinhalte, User-ID, Name, E-Mail; UserDefaults (CA92.1), Datei-Zeitstempel (C617.1) |
-| Export-Compliance | `ITSAppUsesNonExemptEncryption = NO` (nur HTTPS/CryptoKit) |
+| Export-Compliance | `ITSAppUsesNonExemptEncryption = NO` (Standardalgorithmen aus CryptoKit, auch für die Ende-zu-Ende-Verschlüsselung – **Owner-Prüfung**, s. «Exportkontrolle») |
 | App-Icon | 1024×1024 RGB ohne Alpha ✔ |
 
 ## Signierung: eigenes Zertifikat statt Cloud-Signing
@@ -309,6 +309,101 @@ Mit Mac alternativ: Schlüsselbundverwaltung → Zertifikatsassistent → «Zert
   → nach Aktivieren der App verschwindet das Fahrzeug. (4) Einladung widerrufen/abgelaufen → «ungültig, abgelaufen,
   bereits verwendet oder widerrufen». (5) Mitglied scannt Einladung → Hinweis «bereits Mitglied».
 
+## Ende-zu-Ende-Verschlüsselung (Variante B, Phase 3 – App)
+
+Stand: Umsetzung ohne Xcode (reine Logik unter Linux mit swift-crypto getestet); UI, Schlüsselbund und Passkeys
+erst auf dem Gerät prüfbar. **Owner-Prüfung** für die markierten Punkte (Exportkontrolle, Lücken).
+
+- **Konto:** Einstellungen › Verschlüsselung › «Verschlüsselung einrichten» → Code erzeugen (11 × 5 Zeichen,
+  Crockford) → Notfallblatt (PDF, «sichern oder drucken») → zwei zufällige Gruppen bestätigen → erst dann
+  `PUT /api/v2/crypto/account` und Wiederherstellungs-Blob (`…/account/unlocks`, `recovery`). Ab iOS 18 danach
+  «Passkey hinzufügen» (PRF, Relying Party `www.odovio.ch`). Neuer Code: ersetzt den alten Blob.
+  Schlüssel nur im Schlüsselbund dieses Geräts (`ch.odovio.e2e`, `WhenUnlockedThisDeviceOnly`, nicht in iCloud),
+  Abmelden/Benutzerwechsel löscht sie.
+- **Entsperren:** neues Gerät bzw. «Schlüssel von diesem Gerät entfernen» → Hinweis in der Fahrzeugliste bzw.
+  Einstellungen › «Entsperren»: Passkey (iOS 18) oder Wiederherstellungscode. 428 eines Inhalte lesenden Endpunkts
+  (Berichte, PDF, KI …) blendet das Entsperren automatisch ein.
+- **Fahrzeugbücher:** Modus aus dem Sync (Umschläge in `/changes`, 409 «… ist (nicht) verschlüsselt», 423 =
+  Umstellung läuft → Banner «schreibgeschützt», Änderungen bleiben in der Outbox). Schloss oben links = verschlüsselt
+  (grün: Schlüssel da; orange: gesperrt bzw. «wartet auf Freigabe durch Verwalter»). Verwalter-Geräte teilen
+  fehlende Schlüssel automatisch zu (höchstens alle 30 min) und legen Fahrzeugschlüssel neuer Fahrzeuge an.
+- **Belege:** Datei wird vor dem Upload mit einem eigenen `file_key` verschlüsselt; der Server sieht nur das
+  Chiffrat.
+- **Monatsabschluss:** Server liefert den Vorschlag, die App friert Namen ein, sperrt die Fahrten (signierte neue
+  Versionen) und sendet den signierten `trip_period`.
+
+### Einrichtung (einmalig, Owner)
+
+1. developer.apple.com → Identifiers → `ch.odovio` → Capability **Associated Domains** aktivieren.
+2. App-Store-Profil neu erzeugen (Profiles → «odovio App Store» → Edit/Generate) und als Secret `ASC_PROFILE`
+   (base64) ersetzen. Ohne diesen Schritt bricht `ios-testflight.yml` mit «Profil ohne «Associated Domains»» ab
+   (Release signiert mit `Fahrzeugbuch.entitlements`).
+3. Server: `https://www.odovio.ch/.well-known/apple-app-site-association` muss
+   `{"webcredentials":{"apps":["Q66V4Q95B4.ch.odovio"]}}` liefern (HTTPS, ohne Weiterleitung, `application/json`;
+   `AASA_APP_IDS` überschreibt, leer = 404). Prüfen: `curl -sI https://www.odovio.ch/.well-known/apple-app-site-association`
+   und Apples CDN `https://app-site-association.cdn-apple.com/a/v1/www.odovio.ch` (Aktualisierung bis 24 h).
+
+### Gerätetest
+
+1. Konto A (Verwalter, Fahrzeugbuch im Web verschlüsselt bzw. Umstellung gestartet): während der Umstellung
+   Banner «wird gerade verschlüsselt», Fahrt erfassen → bleibt in der Outbox, nach Abschluss übertragen.
+2. Einrichtung wie oben; falsche Gruppe → «Gruppe n stimmt nicht»; Notfallblatt drucken/sichern (PDF enthält den
+   Code, Datei wird beim Schliessen gelöscht). iOS 18: Passkey hinzufügen → Einstellungen zeigt «Passkeys 1».
+3. Sync: Fahrten/Tankungen/Belege anlegen, ändern, stornieren → Web zeigt sie entschlüsselt; Beleg-Foto im Web
+   und auf einem zweiten Gerät öffnen.
+4. Zweites Gerät (gleiches Konto): «Entsperren» mit Passkey bzw. Code → Einträge erscheinen; falscher Code →
+   Fehlermeldung, nichts gespeichert.
+5. Konto B (Mitglied «Lesen»/«Schreiben») richtet Verschlüsselung ein → «wartet auf Freigabe»; Verwalter-App
+   öffnen/synchronisieren (Zuteilung höchstens alle 30 min, App neu starten erzwingt) → bei B erscheinen die
+   Einträge; private Fahrten anderer nur mit Zeit/km, private Orte als «Privater Ort».
+6. Berichte/PDF/KI im verschlüsselten Fahrzeugbuch (Header `Odovio-Keys`) → funktionieren; nach «Schlüssel von
+   diesem Gerät entfernen» → Entsperren-Blatt erscheint (428).
+7. Monat abschliessen → Fahrten gesperrt, Abschluss im Web sichtbar; Änderung einer gesperrten Fahrt → abgelehnt
+   (Liste «abgelehnte Änderungen»).
+8. Fahrzeug teilen mit Einladung `…#k=…` → Annehmen zeigt «wartet auf Freigabe durch Verwalter» (siehe Lücken).
+9. Abmelden → Anmelden mit anderem Konto: keine Schlüssel des ersten Kontos mehr (Schlüsselbund geleert).
+
+### Exportkontrolle (Owner-Prüfung)
+
+Die App verschlüsselt jetzt Nutzdaten selbst – ausschliesslich mit Standardalgorithmen aus CryptoKit (AES-256-GCM,
+HKDF-SHA256, X25519/HPKE RFC 9180, Ed25519). Annahme: weiterhin von der Exportdeklaration befreit
+(Standardverschlüsselung bzw. Mass-Market, EAR Kategorie 5 Teil 2), daher bleibt `ITSAppUsesNonExemptEncryption
+= NO` (`ios/project.yml`). In App Store Connect beim Upload entsprechend «verwendet Standard-Verschlüsselung … nur
+befreite Algorithmen» wählen. **Zu klären:** ob zusätzlich der jährliche Self-Classification-Report (US BIS) bzw.
+die französische Erklärung nötig ist – bis zur Entscheidung des Eigentümers nichts ändern.
+
+### Bekannte Lücken (Owner-Prüfung)
+
+- **Freigabe-Empfänger (geteiltes Fahrzeug):** keine automatische Zuteilung – die App kennt deren `sub` nicht
+  (ShareOut ohne `sub`). Zuteilung durch einen Verwalter im Web bzw. künftige API.
+- **Einladungen mit `#k=`:** Geheimnis wird gelesen, nur im Speicher gehalten und nach dem Annehmen verworfen; der
+  Server hat (noch) keinen Endpunkt für Einladungs-Schlüsselpakete (KRYPTO-SPEC 4.2). Schlüssel kommen per
+  Zuteilung eines Verwalters.
+- **Ältere Versionen umschlüsseln (rewrap):** Wird eine Fahrt nachträglich privat, schlüsselt die App nur neue
+  Versionen um; frühere Revisionen bleiben mit dem bisherigen Schlüssel lesbar (kein Endpunkt liefert deren Wraps).
+- **Gerät koppeln** (Methode `device`) noch nicht umgesetzt – nur Code und Passkey.
+- **Fahrzeugschlüssel anlegen kann nur ein Verwalter** (Bootstrap-Zuteilung an sich selbst). Legt ein
+  Nicht-Verwalter ein Fahrzeug an bzw. fehlt ihm `veh.{id}`, wird die Änderung abgelehnt («Schlüssel fehlt») und
+  in «abgelehnte Änderungen» gezeigt.
+- **Belege ohne `file_key` aus der Zeit vor der Umstellung,** deren Datei noch nicht hochgeladen war: bleiben im
+  Upload stehen (Server nimmt nach der Umstellung kein Klartext-Bild mehr an).
+- Ein Entsperr-Blatt erscheint nicht über einem bereits offenen Blatt (z. B. Bericht); dann über den Hinweis in der
+  Fahrzeugliste entsperren.
+
+### Durch CI (Xcode) zu bestätigende APIs
+
+Unter Linux nicht kompilierbar (AuthenticationServices, Security, SwiftUI):
+`ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier:)`,
+`createCredentialRegistrationRequest(challenge:name:userID:)`, `createCredentialAssertionRequest(challenge:)`,
+`ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest.prf` =
+`ASAuthorizationPublicKeyCredentialPRFRegistrationInput.inputValues(_:)`,
+`ASAuthorizationPublicKeyCredentialPRFAssertionInput.InputValues(saltInput1:)`,
+`ASAuthorizationPublicKeyCredentialPRFAssertionInput(inputValues:perCredentialInputValues:)`,
+`ASAuthorizationPlatformPublicKeyCredentialRegistration.prf` (`.first: SymmetricKey?`, `.isSupported`),
+`ASAuthorizationPlatformPublicKeyCredentialAssertion.prf` (`.first: SymmetricKey`),
+`ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID:)`, `ASAuthorizationError.Code.canceled`
+(alle `@available(iOS 18.0, *)` bzw. hinter `#available`), Keychain `SecItemAdd/Update/CopyMatching/Delete`.
+
 ## Environment `testflight` und Tag-Schutz (in GitHub einzurichten)
 
 Optional, empfohlen. **Keine neuen Zertifikate oder Schlüssel nötig** – auch nicht, weil das Repo öffentlich ist:
@@ -344,6 +439,7 @@ ersten Lauf **ohne Schutz** an – die Härtung greift erst mit diesen Einstellu
 - [ ] Interne Tester (Team-Mitglieder) hinzufügen → sofort verfügbar.
 - [ ] Externe Tester: Beta-App-Review nötig. Prüfer können den Modus «Nur auf diesem iPhone» ohne Login nutzen → in den Review-Notizen erwähnen, sonst Demo-Zugang für einen Server angeben.
 - [ ] Echte Geräte-Tests (Hintergrund-Aufzeichnung, Automatik, Kurzbefehle, Akku, Kamera-Scan).
+- [ ] Verschlüsselung: Capability Associated Domains + neues `ASC_PROFILE`, AASA prüfen, Gerätetest und Exportkontrolle (Abschnitt «Ende-zu-Ende-Verschlüsselung»).
 
 ## Entscheide (25.11.2026)
 

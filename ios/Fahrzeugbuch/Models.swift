@@ -141,6 +141,18 @@ struct Attachment: SyncEntity {
     /// ISO-8601 mit Offset
     var takenAt: String?
     var note: String?
+    /// Verschlüsseltes Fahrzeugbuch: Schlüssel der Belegdatei (32 Byte, b64; Feld `file_key` im Inhalt `core`).
+    /// Klartext-Mandanten: immer `nil` (wird dann nicht gesendet).
+    var fileKey: String?
+    /// Verschlüsseltes Fahrzeugbuch: Prüfsumme/Grösse des Chiffrats (Metadaten `blob_sha256`/`blob_size` des
+    /// Servers) – nur lokal, nie im Inhalt.
+    var blobSha256: String?
+    var blobSize: Int?
+
+    /// Nutzdaten ohne die lokalen Chiffrat-Metadaten.
+    func payload() throws -> Data {
+        try payload(omitting: ["blob_sha256", "blob_size"])
+    }
 
     var kindLabel: String {
         switch kind {
@@ -498,6 +510,8 @@ struct PendingOp: Codable, Identifiable {
     var clientTs: String
     /// Begründung (Storno gesperrter Fahrten, Änderungen in abgeschlossenen Monaten; ≤ 300 Zeichen)
     var reason: String? = nil
+    /// Verschlüsseltes Fahrzeugbuch: Version des Umschlags nach einem «Versionskonflikt» (einmal neu signiert)
+    var e2eVersion: Int? = nil
     var id: String { opId }
 }
 
