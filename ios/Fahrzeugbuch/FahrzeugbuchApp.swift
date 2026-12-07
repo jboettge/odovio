@@ -145,6 +145,8 @@ extension FahrzeugbuchApp {
             settings.loginNotice = "Richte zuerst den Server ein und melde dich an – danach wird die Einladung "
                 + "angezeigt."
         }
+        // Verschlüsselte Fahrzeugbücher: Geheimnis aus `#k=` nur im Speicher (nie an den Server)
+        E2EService.shared.rememberInviteSecret(InviteLink.keySecret(fromURL: url))
         settings.pendingInvite = token
     }
 }
@@ -167,6 +169,8 @@ struct RootView: View {
             content
             #endif
         }
+        // Verschlüsselung: Einrichten/Entsperren auf Anforderung (428, Hinweis in der Fahrzeugliste)
+        .modifier(E2EUnlockPrompt())
         // Bericht einer Übertragung Lokal → Server (die Ansichten wurden beim Wechsel neu aufgebaut)
         .sheet(item: $ui.presentReport) { result in
             ModalNavigation { MigrationReportView(result: result) }

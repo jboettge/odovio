@@ -51,6 +51,33 @@ def test_without_dist_404(client, monkeypatch, tmp_path):
     assert client.get("/", headers={"Authorization": ""}).status_code == 404
 
 
+# ---------- Apple App Site Association (Passkeys der iOS-App, webcredentials:www.odovio.ch) ----------
+
+def test_aasa_webcredentials_without_dist(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_DIST", str(tmp_path / "fehlt"))   # auch ohne Web-Frontend
+    monkeypatch.delenv("AASA_APP_IDS", raising=False)
+    r = client.get("/.well-known/apple-app-site-association", headers={"Authorization": ""})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/json"
+    assert r.json() == {"webcredentials": {"apps": ["Q66V4Q95B4.ch.odovio"]}}
+    assert "no-store" not in r.headers.get("cache-control", "")
+    assert client.head("/.well-known/apple-app-site-association").status_code == 200
+    assert client.post("/.well-known/apple-app-site-association").status_code in (404, 405)
+
+
+def test_aasa_configurable_and_reserved(client, monkeypatch, tmp_path):
+    _dist(tmp_path, monkeypatch)
+    monkeypatch.setenv("AASA_APP_IDS", "ABCDE12345.ch.example.app, kaputt, Q66V4Q95B4.ch.odovio")
+    r = client.get("/.well-known/apple-app-site-association", headers={"Authorization": ""})
+    assert r.json() == {"webcredentials": {"apps": ["ABCDE12345.ch.example.app", "Q66V4Q95B4.ch.odovio"]}}
+    monkeypatch.setenv("AASA_APP_IDS", "")
+    r = client.get("/.well-known/apple-app-site-association", headers={"Authorization": ""})
+    assert r.status_code == 404 and "FZB" not in r.text
+    # übrige /.well-known-Pfade nie als SPA (index.html) ausliefern
+    r = client.get("/.well-known/unbekannt", headers={"Authorization": ""})
+    assert r.status_code == 404 and "FZB" not in r.text
+
+
 # ---------- vorkomprimierte Auslieferung (Vertrag mit dem Web-Build: <datei>.br / <datei>.gz) ----------
 import gzip  # noqa: E402
 

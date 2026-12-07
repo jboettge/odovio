@@ -233,6 +233,31 @@ enum InviteLink {
         return parts[parts.count - 1]
     }
 
+    /// Einladungsgeheimnis der Ende-zu-Ende-Verschlüsselung aus dem Fragment `#k=<b64url>` (32 Byte,
+    /// docs/KRYPTO-SPEC.md 4.2). Das Fragment wird nie an den Server gesendet (Vorschau/Annehmen nutzen nur den Token).
+    static func keySecret(fromURL url: URL) -> Data? {
+        guard let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment else { return nil }
+        return keySecret(fragment: fragment)
+    }
+
+    /// Geheimnis aus einem eingefügten Text bzw. QR-Inhalt (erstes `#k=` nach dem Einladungs-Token).
+    static func keySecret(from text: String) -> Data? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let hash = raw.range(of: "#") else { return nil }
+        let fragment = raw[hash.upperBound...].prefix { !$0.isWhitespace }
+        return keySecret(fragment: String(fragment))
+    }
+
+    static func keySecret(fragment: String) -> Data? {
+        for part in fragment.split(separator: "&") where part.hasPrefix("k=") {
+            guard let secret = try? OdovioCryptoV1.unb64(String(part.dropFirst(2))), secret.count == 32 else {
+                return nil
+            }
+            return secret
+        }
+        return nil
+    }
+
     /// Ist `url` ein App-Link zu einer Einladung (`fahrzeugbuch://einladung/…`)?
     static func isAppInviteLink(_ url: URL) -> Bool {
         url.scheme?.lowercased() == scheme && url.host?.lowercased() == pathSegment

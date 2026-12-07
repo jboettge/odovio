@@ -54,6 +54,9 @@ struct VehicleListView: View {
         NavigationStack(path: $path) {
             List {
                 StoreIssueSection()
+                if !store.isLocal {
+                    EncryptionBanner()
+                }
                 if !store.isLocal, let n = memberCount, n > 1 {
                     Section {
                         SharedBanner(memberCount: n) { sharedRoute = .members }
@@ -99,6 +102,7 @@ struct VehicleListView: View {
                         .accessibilityLabel("Einstellungen")
                     if !store.isLocal {
                         TenantMenu()
+                        EncryptionBadge { showSettings = true }
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {

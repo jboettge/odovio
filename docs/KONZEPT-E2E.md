@@ -264,6 +264,15 @@ Beleg-Scan.
   wird im Client nicht geprüft; Umpacken älterer Revisionen nach einer Rotation; Geräte koppeln; Schlüssel werden je
   Vorgang neu importiert (kein `CryptoKey`-Zwischenspeicher).
 
+**Stand Phase 3 (iOS-App, `ios/Fahrzeugbuch/Crypto/E2E*.swift`, `KeyVault.swift`, `PasskeyPRF.swift`,
+`Views/EncryptionViews.swift`):** Konto einrichten/entsperren (Wiederherstellungscode + Notfallblatt, Passkey-PRF ab
+iOS 18, RP `www.odovio.ch`, AASA `server/app/web.py`), Zuteilungen → Schlüsselbund, automatische Zuteilung durch
+Verwalter-Geräte, Sync mit Umschlägen (`env` + `meta`, Pull entschlüsselt/maskiert), Belege mit `file_key`,
+`Odovio-Keys` (~3 min), 423/428/403, Monatsabschluss mit signiertem `trip_period`. Testvektoren der Umschläge:
+`server/tools/gen_e2e_vectors.py` → `docs/crypto/e2e-records-v1.json`. Gerätetest, Exportkontrolle und Lücken
+(Freigabe-Empfänger ohne Auto-Zuteilung, Einladungs-Schlüsselpakete und `pending-grants` in der App noch nicht angebunden – Endpunkte seit Phase 3 Web vorhanden, kein Rewrap älterer
+Revisionen, Gerät koppeln): [TESTFLIGHT.md](TESTFLIGHT.md#ende-zu-ende-verschlüsselung-variante-b-phase-3--app).
+
 ## 1. Ziel und Bedrohungsmodell
 
 Kundendaten (Fahrten, Orte, Tankvorgänge, Wartungen, Belege, Stammdaten) werden **auf dem Gerät** verschlüsselt.
