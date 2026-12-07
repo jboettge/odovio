@@ -98,12 +98,20 @@ class TenantRef(BaseModel):
     name: str
 
 
+class InviteKeyBlob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key_blob: str = Field(min_length=40, max_length=8192, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class InvitePreview(BaseModel):
+    id: str
     tenant: TenantRef
     vehicle: VehicleRef
     role: ShareRole
     expires_at: str
     already: Literal["member", "shared"] | None = None
+    # Schlüsselpaket (verschlüsseltes Fahrzeugbuch, KRYPTO-SPEC Kap. 4.2); öffnet nur das Geheimnis aus dem Link (#k=)
+    key_blob: str | None = None
 
 
 class InviteAccepted(BaseModel):

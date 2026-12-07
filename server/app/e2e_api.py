@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import crypto_v1 as cv
-from . import e2e, e2e_keys, intel, models, security
+from . import e2e, e2e_keys, intel, members, models, security
 from .auth import User, require_user
 from .db import get_session
 
@@ -416,4 +416,103 @@ def revoke_grant(req: RevokeIn, access: TenantAccess, db: DB):
     db.commit()
     security.event("admin_action", status=204, reason="grant_revoke", target=g.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------- Stand des Mandanten und offene Zuteilungen (Phase 3, Web) ----------
+class TenantStatus(BaseModel):
+    mode: Literal["plain", "migrating", "encrypted"]
+    gens: dict[str, int]
+
+
+@router.get("/tenants/{tenant}/status", response_model=TenantStatus)
+def tenant_status(access: TenantAccess, db: DB):
+    """Modus und aktuelle Generation je Stufe (Clients: welche Schlüssel braucht ein neuer Eintrag?).
+    Fahrzeug-Scope: nur `veh.{v}` der freigegebenen Fahrzeuge und die eigene `shr.{v}.{sub}`."""
+    gens = e2e.gens(db, access.tenant.id)
+    scope = access.vehicle_scope
+    if scope is not None:
+        own = {f"veh.{v}" for v in scope} | {f"shr.{v}.{access.user.sub}" for v in scope}
+        gens = {level: gen for level, gen in gens.items() if level in own}
+    return {"mode": e2e.mode(db, access.tenant.id), "gens": gens}
+
+
+class PendingRecipient(BaseModel):
+    sub: str
+    name: str | None
+    x25519_pk: str
+    kids: list[str]
+
+
+class PersonRef(BaseModel):
+    sub: str
+    name: str | None
+
+
+class PendingGrants(BaseModel):
+    mode: Literal["plain", "migrating", "encrypted"]
+    recipients: list[PendingRecipient]
+    without_keys: list[PersonRef]
+    new_levels: list[str]
+
+
+MAX_PENDING = 500
+
+
+@router.get("/tenants/{tenant}/pending-grants", response_model=PendingGrants)
+def pending_grants(access: TenantAccess, db: DB):
+    """Offene Zuteilungen (nur Verwalter): wer ist für eine aktuelle Stufe berechtigt (Regeln wie `post_grants`),
+    hat sie aber noch nicht? Je Empfänger mit Kontoschlüsseln die kids, die der Aufrufer selbst hält (er kann sie
+    einpacken); Personen ohne Kontoschlüssel unter `without_keys` («noch nicht eingerichtet»). `new_levels`:
+    Stufen `shr.{v}.{sub}` aktiver Freigaben verschlüsselter Fahrzeuge, die es noch nicht gibt – der Verwalter legt
+    sie an (Bootstrap: Zuteilung an sich selbst) und teilt sie danach zu. Der Client des Verwalters ruft das nach
+    dem Entsperren auf und erledigt die Zuteilungen sichtbar automatisch."""
+    if not _is_admin(access):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Nur für Verwalter dieses Mandanten")
+    _rate(access.user, "e2e-grants", "RATE_E2E_GRANTS", 60)
+    tenant, me = access.tenant, access.user.sub
+    mode = e2e.mode(db, tenant.id)
+    out: dict = {"mode": mode, "recipients": [], "without_keys": [], "new_levels": []}
+    gens = e2e.gens(db, tenant.id)
+    if mode == e2e.PLAIN or not gens:
+        return out
+    held = e2e.held_kids(db, tenant.id, me)
+    granted = set(db.execute(select(models.KeyGrant.kid, models.KeyGrant.recipient_sub).where(
+        models.KeyGrant.tenant_id == tenant.id, models.KeyGrant.revoked_at.is_(None))).all())
+    directory = e2e.Directory(db, tenant, own=(me, access.role))
+    share_rows = db.execute(select(models.VehicleShare.vehicle_id, models.VehicleShare.user_sub,
+                                   models.VehicleShare.user_name)
+                            .join(models.Vehicle, models.Vehicle.id == models.VehicleShare.vehicle_id)
+                            .where(models.VehicleShare.tenant_id == tenant.id,
+                                   models.VehicleShare.revoked_at.is_(None), models.Vehicle.deleted.is_(False),
+                                   models.Vehicle.tenant_id == tenant.id)).all()
+    names = {sub: name for sub, (name, _) in members.last_activity(db, tenant.id).items()}
+    candidates: dict[str, set[str]] = {}
+    for sub in directory.roles():
+        candidates.setdefault(sub, set()).update(gens)
+    new_levels: set[str] = set()
+    for vid, sub, name in share_rows:
+        if name and not names.get(sub):
+            names[sub] = name
+        candidates.setdefault(sub, set()).update(lv for lv in (f"veh.{vid}", f"shr.{vid}.{sub}") if lv in gens)
+        if f"veh.{vid}" in gens and f"shr.{vid}.{sub}" not in gens:
+            new_levels.add(f"shr.{vid}.{sub}")
+    for sub in sorted(candidates):
+        if sub == me or not e2e.SUB_RE.match(sub) or len(out["recipients"]) >= MAX_PENDING:
+            continue
+        kids = []
+        for level in sorted(candidates[sub]):
+            kid = f"{tenant.slug}/{level}/{gens[level]}"
+            if kid not in held or (kid, sub) in granted:
+                continue
+            if e2e.entitled(db, tenant.id, directory, e2e.parse_kid(kid, tenant.slug), sub):
+                kids.append(kid)
+        if not kids and not any(lv.endswith(f".{sub}") for lv in new_levels):
+            continue
+        a = e2e.account_key(db, sub)
+        if a is None:
+            out["without_keys"].append({"sub": sub, "name": names.get(sub)})
+        elif kids:
+            out["recipients"].append({"sub": sub, "name": names.get(sub), "x25519_pk": a.x25519_pk, "kids": kids})
+    out["new_levels"] = sorted(new_levels)
+    return out
 

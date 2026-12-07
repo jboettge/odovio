@@ -63,7 +63,7 @@ def test_legacy_database_is_stamped_and_upgraded():
                                  "'2026-01-01T08:00:00+01:00', 'business', 'confirmed', 'manual', false)")
         assert "alembic_version" not in inspect(engine).get_table_names()
         create_schema(engine)
-        assert _version() == _head() == "0009" and BASELINE == "0001"
+        assert _version() == _head() == "0010" and BASELINE == "0001"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT km_estimated, customer_name FROM trips WHERE id = 't1'")).one()
@@ -88,7 +88,7 @@ def test_upgrade_0001_to_0002_keeps_data(monkeypatch):
             conn.exec_driver_sql("INSERT INTO vehicles (id, tenant_id, version, deleted, last_seq, name, fuel_type, "
                                  "initial_km) VALUES ('v1', 1, 1, false, 1, 'Golf', 'benzin', 0)")
         create_schema(engine)
-        assert _version() == _head() == "0009"
+        assert _version() == _head() == "0010"
         assert _diff() == []
         with engine.connect() as conn:
             row = conn.execute(text("SELECT name, created_by, updated_by FROM vehicles WHERE id = 'v1'")).one()
@@ -317,7 +317,7 @@ def test_upgrade_0008_to_0009_revision_archive(monkeypatch):
                                  "'v1', 1, 'create', '{\"name\":\"Golf\"}', 'admin', '2026-12-07T00:00:00+00:00', "
                                  "false, 'p', 'h')")
         create_schema(engine)
-        assert _version() == _head() == "0009" and _diff() == []
+        assert _version() == _head() == "0010" and _diff() == []
         insp = inspect(engine)
         assert {c["name"] for c in insp.get_columns("revision_archive")} == {
             "tenant_id", "seq", "entity", "entity_id", "env", "wraps", "data_sha256", "archived_by", "created_at",
@@ -330,7 +330,7 @@ def test_upgrade_0008_to_0009_revision_archive(monkeypatch):
         assert _diff() == []
         with engine.connect() as conn, pytest.raises(RuntimeError, match="nicht unterstützt"):
             command.downgrade(alembic_config(conn), "0008")
-        assert _version() == "0009"
+        assert _version() == "0010"
         monkeypatch.setenv("ALLOW_UNSUPPORTED_DOWNGRADE", "1")
         with engine.connect() as conn:
             command.downgrade(alembic_config(conn), "0008")

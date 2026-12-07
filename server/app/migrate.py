@@ -22,6 +22,7 @@ Schema-Versionen: Alembic (server/alembic, Baseline-Revision 0001 = Schema inkl.
   allen synchronisierten Tabellen, trips.period, Tabelle revision_wraps, NOT NULL der Inhaltsspalten aufgehoben
   (Phase 2b-1, Umschläge), idempotent, NICHT kompatibel mit dem Code von 0007; 0009 = Tabelle revision_archive und
   revisions.payload_sha256 (Phase 2b-3, verschlüsseltes Archiv der Klartext-Revisionen), idempotent,
+  compatible_with_previous; 0010 = vehicle_invites.key_blob (Phase 3, Schlüsselpaket einer Einladung), idempotent,
   compatible_with_previous).
   neue DB                      → alembic upgrade head
   Bestand ohne alembic_version → fehlende Spalten/Tabellen/Indizes nachrüsten, auf Baseline stempeln,

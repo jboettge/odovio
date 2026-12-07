@@ -1331,6 +1331,32 @@ def create_invite(vid: VehicleId, req: schemas.InviteCreate, access: TenantAcces
             "expires_at": inv.expires_at, "vehicle": _vehicle_ref(v)}
 
 
+@app.put("/api/t/{tenant}/vehicles/{vid}/invites/{invite_id}/key-blob", status_code=status.HTTP_204_NO_CONTENT,
+         responses={409: {"description": "Einladung nicht mehr offen oder Schlüsselpaket schon hinterlegt"}})
+def put_invite_key_blob(vid: VehicleId, invite_id: str, req: schemas.InviteKeyBlob, access: TenantAccess, db: DB):
+    """Schlüsselpaket einer offenen Einladung hinterlegen (verschlüsseltes Fahrzeugbuch, KRYPTO-SPEC Kap. 4.2):
+    nur Verwalter, nur einmal, nur solange offen. Der Server sieht nur das Chiffrat; das Geheimnis steht im Link nach
+    `#k=` und erreicht den Server nie. Die eingeladene Person bekommt das Paket mit der Vorschau."""
+    _share_admin(access)
+    _rate(access, "invites", "RATE_INVITES", 30)
+    iid = _uuid_or_404(invite_id, "Einladung nicht gefunden")
+    tenant = _locked_tenant(db, access)
+    inv = db.get(models.VehicleInvite, iid)
+    if inv is None or inv.tenant_id != tenant.id or inv.vehicle_id != vid:
+        raise _not_found("Einladung nicht gefunden")
+    if not shares.is_open(inv):
+        raise HTTPException(status.HTTP_409_CONFLICT, INVITE_NOT_FOUND)
+    if inv.key_blob is not None:
+        if inv.key_blob != req.key_blob:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Schlüsselpaket bereits hinterlegt")
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    inv.key_blob = req.key_blob
+    db.commit()
+    security.event("admin_action", status=204, reason="invite_key_blob", target=inv.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.get("/api/t/{tenant}/vehicles/{vid}/invites", response_model=list[schemas.InviteOut])
 def list_invites(vid: VehicleId, access: TenantAccess, db: DB):
     """Offene Einladungen (nicht verbraucht, nicht widerrufen, nicht abgelaufen) – ohne Token."""
@@ -1445,8 +1471,8 @@ def preview_invite(token: str, user: CurrentUser, db: DB):
     inv, v, t = _open_invite(db, token)
     already = "member" if t.slug in user.tenants else \
         "shared" if shares.active_share(db, t.id, v.id, user.sub) is not None else None
-    return {"tenant": {"slug": t.slug, "name": t.name}, "vehicle": _vehicle_ref(v), "role": inv.role,
-            "expires_at": inv.expires_at, "already": already}
+    return {"id": inv.id, "tenant": {"slug": t.slug, "name": t.name}, "vehicle": _vehicle_ref(v), "role": inv.role,
+            "expires_at": inv.expires_at, "already": already, "key_blob": inv.key_blob}
 
 
 @app.post("/api/invites/{token}/accept", response_model=schemas.InviteAccepted)

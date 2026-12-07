@@ -163,7 +163,9 @@ def test_0007_is_compatible_with_previous():
     assert script.get_revision("0008").module.compatible_with_previous is False
     # 0009 (Archiv, Phase 2b-3) rein additiv → der Code von 0008 läuft darauf
     assert script.get_revision("0009").module.compatible_with_previous is True
-    assert migrate.compatible_previous() == ["0008"]
+    # 0010 (Schlüsselpaket der Einladung, Phase 3) rein additiv → der Code von 0009 und 0008 läuft darauf
+    assert script.get_revision("0010").module.compatible_with_previous is True
+    assert migrate.compatible_previous() == ["0009", "0008"]
 
 
 # ---------- Server-Schlüssel ----------

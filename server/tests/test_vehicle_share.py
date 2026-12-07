@@ -137,9 +137,9 @@ def test_invite_accept_flow(client, world):
                        "expires_at": inv["expires_at"], "created_by": "jakob"}]
 
     prev = client.get(f"/api/invites/{token}", headers=GUEST).json()
-    assert prev == {"tenant": {"slug": "privat", "name": "privat"},
+    assert prev == {"id": inv["id"], "tenant": {"slug": "privat", "name": "privat"},
                     "vehicle": {"id": w.a, "name": "Golf", "plate": "ZH 1"}, "role": "write",
-                    "expires_at": inv["expires_at"], "already": None}
+                    "expires_at": inv["expires_at"], "already": None, "key_blob": None}
     assert accept(client, token) == {"tenant": "privat", "vehicle_id": w.a, "role": "write"}
     # einmalig
     assert client.get(f"/api/invites/{token}", headers=GUEST).status_code == 404

@@ -137,6 +137,18 @@ class Directory:
             self._roles = self._load()
         return self._roles.get(sub)
 
+    def roles(self) -> dict[str, str]:
+        """Alle Mitglieder mit Rolle (inkl. Aufrufer, falls `own` eine Rolle hat)."""
+        if self._roles is None:
+            self._roles = self._load()
+        out = dict(self._roles)
+        if self.own is not None:
+            if self.own[1] is None:
+                out.pop(self.own[0], None)
+            else:
+                out[self.own[0]] = self.own[1]
+        return out
+
     def _load(self) -> dict[str, str]:
         kc = members.admin_client()
         if kc is not None:

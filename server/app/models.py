@@ -445,6 +445,8 @@ class VehicleInvite(Base):
     used_at: Mapped[str | None] = mapped_column(String(32))
     used_by: Mapped[str | None] = mapped_column(String(255))
     revoked_at: Mapped[str | None] = mapped_column(String(32))
+    # Schlüsselpaket (Alembic 0010, KRYPTO-SPEC Kap. 4.2): nonce ‖ AEAD(IK, KEYS(…)) als b64url; Geheimnis nur im Link
+    key_blob: Mapped[str | None] = mapped_column(Text)
 
 
 # ---------- Verschlüsselung Variante B, Phase 2a (Alembic 0007, docs/KRYPTO-SPEC.md) ----------
